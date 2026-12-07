@@ -31,7 +31,10 @@ pub struct Tramo {
 pub enum Deco {
     Codigo,
     Tachado,
-    Resaltado,
+    /// Resaltado con su color (índice en `resaltes::COLORES`).
+    Resaltado(u8),
+    /// El puntito de un resaltado con nota.
+    Nota(u8),
 }
 
 pub struct Puesto {
@@ -230,6 +233,9 @@ impl Ctx<'_> {
             }
             let tx = p.texto.as_deref().unwrap_or(&it.texto[p.rango.clone()]);
             let d = r.poner(tx, self.attrs(b, p.estilo, false));
+            if p.con_nota {
+                r.decos.push((d.clone(), Deco::Nota(p.color)));
+            }
             r.mapa.push(Tramo { d: d.start, s: s0, dl: d.len(), sl: s1.saturating_sub(s0) });
             if p.estilo & doc::CODIGO != 0 {
                 r.decos.push((d.clone(), Deco::Codigo));
@@ -238,7 +244,7 @@ impl Ctx<'_> {
                 r.decos.push((d.clone(), Deco::Tachado));
             }
             if p.estilo & doc::RESALTADO != 0 {
-                r.decos.push((d.clone(), Deco::Resaltado));
+                r.decos.push((d.clone(), Deco::Resaltado(p.color)));
             }
             if let Some(u) = p.enlace {
                 r.enlaces.push((d, u));
@@ -270,34 +276,34 @@ impl Ctx<'_> {
         r.mapa.push(Tramo { d: 0, s: 0, dl: src.len(), sl: src.len() });
         let marca = self.attrs(b, 0, true);
         let it = doc::interior(texto, bl);
-        let mut tramos: Vec<(Range<usize>, Attrs<'static>, u8)> = Vec::new();
+        let mut tramos: Vec<(Range<usize>, Attrs<'static>, u8, u8)> = Vec::new();
         match &bl.tipo {
             Tipo::Codigo { lenguaje } => {
                 for &(i, o, n) in &it.trozos {
                     for (rr, a) in self.resaltar(b, &it.texto[i..i + n], lenguaje) {
-                        tramos.push((o - ini + rr.start..o - ini + rr.end, a, 0));
+                        tramos.push((o - ini + rr.start..o - ini + rr.end, a, 0, 0));
                     }
                 }
             }
             Tipo::Mermaid | Tipo::Matematica | Tipo::Portada | Tipo::Html => {
                 for &(_, o, n) in &it.trozos {
-                    tramos.push((o - ini..o - ini + n, self.attrs(b, 0, false), 0));
+                    tramos.push((o - ini..o - ini + n, self.attrs(b, 0, false), 0, 0));
                 }
             }
             _ => {
                 for p in doc::en_linea(&it.texto) {
                     let s0 = it.original(p.rango.start) - ini;
                     let s1 = (it.original_fin(p.rango.end) - ini).max(s0);
-                    if matches!(p.texto.as_deref(), Some("\n") | Some("")) {
+                    if p.con_nota || matches!(p.texto.as_deref(), Some("\n") | Some("")) {
                         continue;
                     }
-                    tramos.push((s0..s1, self.attrs(b, p.estilo, false), p.estilo));
+                    tramos.push((s0..s1, self.attrs(b, p.estilo, false), p.estilo, p.color));
                 }
             }
         }
         tramos.sort_by_key(|t| t.0.start);
         let mut pos = 0;
-        for (rr, a, estilo) in tramos {
+        for (rr, a, estilo, color) in tramos {
             if rr.start < pos || rr.end > src.len() {
                 continue;
             }
@@ -311,7 +317,7 @@ impl Ctx<'_> {
                 r.decos.push((rr.clone(), Deco::Codigo));
             }
             if estilo & doc::RESALTADO != 0 {
-                r.decos.push((rr.clone(), Deco::Resaltado));
+                r.decos.push((rr.clone(), Deco::Resaltado(color)));
             }
             pos = rr.end;
         }
@@ -471,7 +477,7 @@ fn html_formateado(ctx: &mut Ctx, texto: &str, bl: &Bloque, caja: &mut Caja) {
                     // El título ya es grueso: la negrita de <hN> no lo vuelve más.
                     let estilo = if nivel > 0 { estilo & !doc::NEGRITA } else { *estilo };
                     let d = r.poner(s, ctx.attrs(b, estilo, false));
-                    for (bit, deco) in [(doc::CODIGO, Deco::Codigo), (doc::TACHADO, Deco::Tachado), (doc::RESALTADO, Deco::Resaltado)] {
+                    for (bit, deco) in [(doc::CODIGO, Deco::Codigo), (doc::TACHADO, Deco::Tachado), (doc::RESALTADO, Deco::Resaltado(0))] {
                         if estilo & bit != 0 {
                             r.decos.push((d.clone(), deco));
                         }
@@ -1061,16 +1067,31 @@ impl Caja {
         for p in &self.textos {
             let (px, py) = (ox + p.x, oy + p.y);
             for (r, d) in &p.decos {
-                if *d == Deco::Codigo || *d == Deco::Resaltado {
-                    let color = match d {
-                        Deco::Codigo if t.oscuro => [255, 255, 255, 18],
-                        Deco::Codigo => [0, 0, 0, 14],
-                        _ => t.acento_suave,
-                    };
-                    for (x, y, w, h) in p.rects(r.start, r.end) {
-                        let m = (h * 0.12).round();
-                        pincel::rect(lz, px + x - 3.0 * e, py + y + m, w + 6.0 * e, h - 2.0 * m, 4.0 * e, color);
+                match *d {
+                    Deco::Codigo => {
+                        let color = if t.oscuro { [255, 255, 255, 18] } else { [0, 0, 0, 14] };
+                        for (x, y, w, h) in p.rects(r.start, r.end) {
+                            let m = (h * 0.12).round();
+                            pincel::rect(lz, px + x - 3.0 * e, py + y + m, w + 6.0 * e, h - 2.0 * m, 4.0 * e, color);
+                        }
                     }
+                    // Como un trazo de marcador: casi recto y un poco más ancho que el texto.
+                    Deco::Resaltado(k) => {
+                        let color = color_resaltado(k, t.oscuro);
+                        for (x, y, w, h) in p.rects(r.start, r.end) {
+                            let m = (h * 0.1).round();
+                            pincel::rect(lz, px + x - 2.0 * e, py + y + m, w + 4.0 * e, h - 2.0 * m, 2.0 * e, color);
+                        }
+                    }
+                    Deco::Nota(k) => {
+                        let c = crate::resaltes::COLORES[(k as usize).min(4)].2;
+                        if let Some((x, y, w, h)) = p.rects(r.start, r.end).first().copied() {
+                            let (cx, cy) = (px + x + w / 2.0 + e, py + y + h * 0.28);
+                            pincel::circulo(lz, cx, cy, 3.6 * e, t.fondo);
+                            pincel::circulo(lz, cx, cy, 2.6 * e, [c[0], c[1], c[2], 255]);
+                        }
+                    }
+                    Deco::Tachado => {}
                 }
             }
             if let Some(s) = &sel {
@@ -1247,4 +1268,10 @@ mod pruebas {
         let total: usize = v.iter().map(|x| x.0.len()).sum();
         assert_eq!(total, s.len());
     }
+}
+
+/// El color de un resaltado sobre el fondo (transparente, para que el texto se lea).
+pub fn color_resaltado(k: u8, oscuro: bool) -> [u8; 4] {
+    let c = crate::resaltes::COLORES[(k as usize).min(4)].2;
+    [c[0], c[1], c[2], if oscuro { 92 } else { 120 }]
 }

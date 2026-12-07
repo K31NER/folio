@@ -550,66 +550,57 @@ pub const MATE: u8 = 128;
 /// Un trozo de texto con estilo, con su rango en el interior. `texto` solo si se ve distinto del original
 /// (entidades, código con espacios recortados, saltos).
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub struct Pieza {
     pub rango: Range<usize>,
     pub texto: Option<String>,
     pub estilo: u8,
     pub enlace: Option<String>,
-}
-
-/// `==texto==` (resaltado, como en Obsidian): rango completo y rango del interior.
-fn resaltados(s: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    let mut v = vec![];
-    let mut i = 0;
-    while let Some(a) = s[i..].find("==").map(|a| a + i) {
-        match s[a + 2..].find("==").map(|b| b + a + 2) {
-            Some(b) => {
-                let interior = &s[a + 2..b];
-                if !interior.is_empty() && !interior.starts_with(' ') && !interior.ends_with(' ') && !interior.contains('\n') {
-                    v.push((a..b + 2, a + 2..b));
-                    i = b + 2;
-                } else {
-                    i = a + 2;
-                }
-            }
-            None => break,
-        }
-    }
-    v
+    /// Color del resaltado (si lleva RESALTADO), índice en `resaltes::COLORES`.
+    pub color: u8,
+    /// Es el comentario de un resaltado con nota: se dibuja como un puntito.
+    pub con_nota: bool,
 }
 
 /// Estilos en línea (negrita, cursiva, código, enlaces…) del interior de un bloque.
 pub fn en_linea(s: &str) -> Vec<Pieza> {
     let v = en_linea_md(s);
-    let marcas = resaltados(s);
+    let marcas = crate::resaltes::en_texto(s);
     if marcas.is_empty() {
         return v;
     }
     let mut out = Vec::with_capacity(v.len() + 4);
     for p in v {
+        // El comentario de color y nota no se ve (con nota, deja un hueco fino para el puntito).
+        if let Some(m) = marcas.iter().find(|m| !m.comentario.is_empty() && p.rango.start >= m.comentario.start && p.rango.end <= m.comentario.end) {
+            let con_nota = !m.nota.is_empty();
+            out.push(Pieza { rango: p.rango, texto: Some(if con_nota { "\u{2009}".into() } else { String::new() }), color: m.color, con_nota, ..Default::default() });
+            continue;
+        }
         if p.texto.is_some() || p.estilo & (CODIGO | HTML) != 0 {
             out.push(p);
             continue;
         }
         let mut pos = p.rango.start;
         let fin = p.rango.end;
-        let trozo = |out: &mut Vec<Pieza>, r: Range<usize>, extra: u8| {
+        let trozo = |out: &mut Vec<Pieza>, r: Range<usize>, extra: u8, color: u8| {
             if !r.is_empty() {
-                out.push(Pieza { rango: r, texto: None, estilo: p.estilo | extra, enlace: p.enlace.clone() });
+                out.push(Pieza { rango: r, texto: None, estilo: p.estilo | extra, enlace: p.enlace.clone(), color, con_nota: false });
             }
         };
-        for (w, inn) in &marcas {
+        for m in &marcas {
+            let (w, inn) = (&m.todo, &m.interior);
             if w.end <= pos || w.start >= fin {
                 continue;
             }
             if w.start > pos {
-                trozo(&mut out, pos..w.start, 0);
+                trozo(&mut out, pos..w.start, 0, 0);
             }
-            trozo(&mut out, inn.start.max(pos)..inn.end.min(fin), RESALTADO);
+            trozo(&mut out, inn.start.max(pos)..inn.end.min(fin), RESALTADO, m.color);
             pos = w.end.min(fin).max(pos);
         }
         if pos < fin {
-            trozo(&mut out, pos..fin, 0);
+            trozo(&mut out, pos..fin, 0, 0);
         }
     }
     out
@@ -626,7 +617,7 @@ fn en_linea_md(s: &str) -> Vec<Pieza> {
     if s.is_empty() {
         return v;
     }
-    let simple = |v: &mut Vec<Pieza>| v.push(Pieza { rango: 0..s.len(), texto: None, estilo: 0, enlace: None });
+    let simple = |v: &mut Vec<Pieza>| v.push(Pieza { rango: 0..s.len(), ..Default::default() });
     let mut it = Parser::new_ext(s, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH).into_offset_iter();
     match it.next() {
         Some((Event::Start(Tag::Paragraph), _)) => {}
@@ -642,7 +633,7 @@ fn en_linea_md(s: &str) -> Vec<Pieza> {
     let mut enlaces: Vec<String> = Vec::new();
     let pon = |v: &mut Vec<Pieza>, r: Range<usize>, tx: &str, extra: u8, enlaces: &[String], estilo: u8| {
         let texto = (&s[r.clone()] != tx).then(|| tx.to_string());
-        v.push(Pieza { rango: r, texto, estilo: estilo | extra, enlace: enlaces.last().cloned() });
+        v.push(Pieza { rango: r, texto, estilo: estilo | extra, enlace: enlaces.last().cloned(), ..Default::default() });
     };
     for (ev, r) in it {
         match ev {
@@ -708,13 +699,13 @@ fn en_linea_md(s: &str) -> Vec<Pieza> {
                         _ => {}
                     }
                     // La etiqueta no se ve (en crudo sí, atenuada).
-                    v.push(Pieza { rango: r, texto: Some(String::new()), estilo: 0, enlace: None });
+                    v.push(Pieza { rango: r, texto: Some(String::new()), ..Default::default() });
                 }
                 _ => pon(&mut v, r, &tx, HTML, &[], estilo),
             },
             Event::Html(tx) => pon(&mut v, r, &tx, HTML, &[], estilo),
             Event::InlineMath(tx) | Event::DisplayMath(tx) => {
-                v.push(Pieza { rango: r, texto: Some(tx.to_string()), estilo: MATE, enlace: None });
+                v.push(Pieza { rango: r, texto: Some(tx.to_string()), estilo: MATE, ..Default::default() });
             }
             _ => {}
         }

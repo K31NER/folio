@@ -85,7 +85,11 @@ impl Tema {
         let claro = match std::env::var("FOLIO_TEMA").as_deref() {
             Ok("claro") => true,
             Ok("oscuro") => false,
-            _ => crate::sistema::apps_en_claro(),
+            _ => match crate::nota::preferencias().tema {
+                1 => true,
+                2 => false,
+                _ => crate::sistema::apps_en_claro(),
+            },
         };
         if claro { Tema::claro() } else { Tema::oscuro() }
     }

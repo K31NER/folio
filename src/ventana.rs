@@ -7,6 +7,7 @@ use crate::editor::Editor;
 use crate::letras::{self, Fam, Letras, Recorte, Rgba};
 use crate::nota::{self, Item, Nota};
 use crate::pincel;
+use crate::resaltes::{self, Resalte};
 use crate::separador;
 use crate::sistema::{self, ancho, portapapeles};
 use crate::taller::{self, Recurso, Taller};
@@ -61,6 +62,24 @@ enum Zona {
     BarraDesplazar,
     VaciaNueva,
     VaciaAbrir,
+    // Pantalla de ajustes.
+    Volver,
+    AjTema(u8),
+    AjZoom(i8),
+    AjLateral,
+    AjEstilo(u8),
+    AjAsomo(u8),
+    AjColor(u8),
+    AjAncho(u8),
+    // Modo resaltar.
+    Resaltar,
+    ResColor(u8),
+    ResNota,
+    ResQuitar,
+    ItemRes(usize),
+    /// La cajita donde se escribe la nota.
+    ResCaja,
+    FiltroRes(u8),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -68,6 +87,15 @@ enum Foco {
     Editor,
     Buscar,
     Renombrar,
+    /// Escribiendo la nota de un resaltado.
+    Nota,
+}
+
+/// La barrita flotante del modo resaltar (sobre la selección o sobre un resaltado).
+#[derive(Clone, Copy)]
+struct BarraRes {
+    /// El resaltado que se está tocando (índice en `App::resaltes`), o ninguno si es una selección nueva.
+    existente: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -92,7 +120,6 @@ enum Arrastre {
 #[derive(Clone)]
 enum Menu {
     Esquema,
-    Ajustes,
     Nota(PathBuf),
     Editor,
 }
@@ -132,6 +159,8 @@ pub struct App {
     le: Letras,
     tema: Tema,
     zoom: f32,
+    /// Ancho del texto (ver `Preferencias::ancho`).
+    ancho: u8,
     nota: Option<Nota>,
     ed: Editor,
     bloques: Vec<Bloque>,
@@ -153,6 +182,17 @@ pub struct App {
     busqueda: String,
     foco: Foco,
     entrada: String,
+    /// Modo resaltar: va con `lectura` encendido (no se edita el texto), pero se puede marcar y anotar.
+    resaltar: bool,
+    /// Los resaltados de la nota, en orden (se rehacen cuando cambia el texto).
+    resaltes: Vec<Resalte>,
+    barra_res: Option<BarraRes>,
+    /// La tecla N abrió la nota: su WM_CHAR («n») no se escribe.
+    tragar_char: bool,
+    ultimo_color: u8,
+    filtro_color: Option<u8>,
+    /// Nota que se muestra al pasar el ratón por un resaltado: (índice, x, y).
+    globo: Option<(usize, f32, f32)>,
     entrada_todo: bool,
     zonas: Vec<(R, Zona)>,
     /// Nota de cada `Zona::Item` tal como se pintó (la lista puede reordenarse antes del siguiente pintado).
@@ -163,6 +203,9 @@ pub struct App {
     lectura: bool,
     /// Todo el Markdown tal cual (Ctrl+/).
     fuente: bool,
+    /// Recién abierta y sin tocar: todo se ve formateado (ni el primer bloque muestra su Markdown) hasta que
+    /// se hace clic, se mueve el cursor o se escribe.
+    sin_tocar: bool,
     fijada: bool,
     sucio: bool,
     error_guardar: Option<String>,
@@ -178,6 +221,12 @@ pub struct App {
     pendientes: Vec<Orden>,
     separador: HWND,
     oculta: bool,
+    /// La pantalla de ajustes ocupa el lugar de la nota.
+    ajustes: bool,
+    scroll_aj: f32,
+    alto_aj: f32,
+    /// Vista previa de los tres estilos de etiqueta (clave: color, tema, escala, nombre).
+    vistas_aj: Option<(u64, Vistas)>,
     /// Ctrl y Mayús simulados por las pruebas.
     mods: Option<(bool, bool)>,
 }
@@ -273,6 +322,7 @@ pub fn correr(ruta: Option<PathBuf>) {
             le: Letras::cargar(),
             tema,
             zoom: prefs.zoom,
+            ancho: prefs.ancho.min(2),
             nota: None,
             ed: Editor::default(),
             bloques: vec![],
@@ -302,6 +352,7 @@ pub fn correr(ruta: Option<PathBuf>) {
             ayuda: false,
             lectura: false,
             fuente: false,
+            sin_tocar: true,
             fijada: false,
             sucio: false,
             error_guardar: None,
@@ -317,6 +368,17 @@ pub fn correr(ruta: Option<PathBuf>) {
             pendientes: vec![],
             separador: std::ptr::null_mut(),
             oculta: false,
+            resaltar: false,
+            resaltes: Vec::new(),
+            barra_res: None,
+            tragar_char: false,
+            ultimo_color: 0,
+            filtro_color: None,
+            globo: None,
+            ajustes: false,
+            scroll_aj: 0.0,
+            alto_aj: 0.0,
+            vistas_aj: None,
             mods: None,
         };
         let inicial = ruta.or_else(|| nota::recientes().into_iter().next());
@@ -643,8 +705,14 @@ impl App {
         let e = self.e;
         let lat = if self.lateral { (LATERAL * e).round() } else { 0.0 };
         let area = R { x: lat, y: (BARRA * e).round(), w: self.w as f32 - lat, h: self.h as f32 - (BARRA * e).round() };
-        let margen = (if area.w > 700.0 * e { 56.0 } else { 28.0 }) * e;
-        let col_w = (720.0 * e * self.zoom).min(area.w - 2.0 * margen).max(160.0 * e).round();
+        let margen = (if area.w > 1400.0 * e { 80.0 } else if area.w > 700.0 * e { 56.0 } else { 28.0 }) * e;
+        // Cómodo (para leer), amplio o toda la ventana.
+        let tope = match self.ancho {
+            0 => 720.0 * e * self.zoom,
+            1 => 1080.0 * e * self.zoom,
+            _ => f32::INFINITY,
+        };
+        let col_w = tope.min(area.w - 2.0 * margen).max(160.0 * e).round();
         let col_x = (area.x + (area.w - col_w) / 2.0).round();
         Geo { lat, area, col_x, col_w, arriba: (14.0 * e).round() }
     }
@@ -747,6 +815,8 @@ impl App {
                 nota::recordar(&n.ruta);
                 self.nota = Some(n);
                 self.ed = Editor::nuevo(texto);
+                self.sin_tocar = true;
+                self.ajustes = false;
                 self.scroll = 0.0;
                 self.scroll_meta = 0.0;
                 self.sucio = false;
@@ -821,6 +891,7 @@ impl App {
     fn activar(&mut self, activa: bool) {
         self.activa = activa;
         if activa && !self.oculta {
+            self.revisar_tema();
             if !self.sucio {
                 if let Some(t) = self.nota.as_mut().and_then(|n| n.cambio_externo()) {
                     let c = self.ed.cursor.min(t.len());
@@ -866,6 +937,7 @@ impl App {
     }
 
     fn tras_editar(&mut self) {
+        self.sin_tocar = false;
         self.sucio = true;
         self.redisponer = true;
         self.seguir_caret = true;
@@ -877,6 +949,7 @@ impl App {
     }
 
     fn tras_mover(&mut self) {
+        self.sin_tocar = false;
         self.redisponer = true;
         self.seguir_caret = true;
         self.parpadeo = true;
@@ -887,11 +960,11 @@ impl App {
     // ───────────── Disposición ─────────────
 
     fn activos(&self) -> Range<usize> {
-        if self.lectura || self.nota.is_none() {
-            return 0..0;
-        }
         if self.fuente {
-            return 0..self.bloques.len();
+            return if self.lectura || self.nota.is_none() { 0..0 } else { 0..self.bloques.len() };
+        }
+        if self.lectura || self.nota.is_none() || self.sin_tocar {
+            return 0..0;
         }
         if let Some(c) = &self.congelado {
             return c.clone();
@@ -905,6 +978,19 @@ impl App {
         i..j + 1
     }
 
+    /// Bloques, palabras y resaltados según el texto actual.
+    fn bloques_al_dia(&mut self) {
+        if self.version_bloques != self.ed.version {
+            self.bloques = doc::bloques(&self.ed.texto);
+            self.version_bloques = self.ed.version;
+            self.palabras = self.ed.texto.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+            self.resaltes = resaltes::del_documento(&self.ed.texto, &self.bloques);
+            // Los índices de la barrita ya no valen.
+            self.barra_res = None;
+            self.globo = None;
+        }
+    }
+
     fn asegurar_disposicion(&mut self) {
         if self.redisponer {
             self.disponer_todo();
@@ -913,11 +999,7 @@ impl App {
 
     fn disponer_todo(&mut self) {
         self.redisponer = false;
-        if self.version_bloques != self.ed.version {
-            self.bloques = doc::bloques(&self.ed.texto);
-            self.version_bloques = self.ed.version;
-            self.palabras = self.ed.texto.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
-        }
+        self.bloques_al_dia();
         let activos = self.activos();
         let g = self.geo();
         let m = self.m();
@@ -1045,7 +1127,9 @@ impl App {
 
         // Documento.
         let rec = Recorte::de(g.area.x, g.area.y, g.area.w, g.area.h);
-        if self.nota.is_some() {
+        if self.ajustes {
+            self.pintar_ajustes(&g);
+        } else if self.nota.is_some() {
             self.zonas.push((g.area, Zona::Editor));
             let oy = g.area.y + g.arriba - self.scroll;
             let sel = self.ed.seleccion();
@@ -1058,7 +1142,7 @@ impl App {
                 c.pintar(&mut self.lienzo, &mut self.le, &self.recursos, g.col_x, y, rec, &t, e, sel.clone());
             }
             // Cursor.
-            let ver_caret = self.foco == Foco::Editor && !self.lectura && self.activa && sel.is_none() && (self.parpadeo || self.arrastre.is_some());
+            let ver_caret = self.foco == Foco::Editor && !self.lectura && !self.sin_tocar && self.activa && sel.is_none() && (self.parpadeo || self.arrastre.is_some());
             if let Some((x, y, hh)) = self.caret_doc() {
                 let (sx, sy) = (g.col_x + x, oy + y);
                 if ver_caret && sy + hh > g.area.y && sy < h {
@@ -1080,10 +1164,14 @@ impl App {
             self.pintar_vacia(&g);
         }
 
+        if self.resaltar && !self.ajustes && self.nota.is_some() {
+            self.pintar_barra_res(&g);
+        }
+
         // Barra de arriba.
         let lz = &mut self.lienzo;
         pincel::rect(lz, g.lat, 0.0, w - g.lat, g.area.y, 0.0, t.fondo);
-        if self.scroll > 1.0 {
+        if (if self.ajustes { self.scroll_aj } else { self.scroll }) > 1.0 {
             pincel::rect(lz, g.lat, g.area.y - e.round(), w - g.lat, e.round().max(1.0), 0.0, t.borde);
         }
         let bh = g.area.y;
@@ -1109,11 +1197,12 @@ impl App {
             (Zona::Abrir, '\u{E838}', false),
             (Zona::Separar, '\u{EDE1}', false),
             (Zona::Fijar, if self.fijada { '\u{E841}' } else { '\u{E718}' }, self.fijada),
-            (Zona::Lectura, if self.lectura { '\u{E72E}' } else { '\u{E785}' }, self.lectura),
+            (Zona::Resaltar, '\u{E7E6}', self.resaltar),
+            (Zona::Lectura, if self.lectura && !self.resaltar { '\u{E72E}' } else { '\u{E785}' }, self.lectura && !self.resaltar),
             (Zona::Esquema, '\u{E8FD}', false),
         ];
         for (z, glifo, encendido) in herramientas {
-            if self.nota.is_none() && !matches!(z, Zona::Abrir | Zona::Ajustes) {
+            if self.ajustes || (self.nota.is_none() && !matches!(z, Zona::Abrir | Zona::Ajustes)) {
                 continue;
             }
             x_der -= paso;
@@ -1132,7 +1221,16 @@ impl App {
         } else {
             x_izq += 6.0 * e;
         }
-        self.pintar_titulo(x_izq, x_der - 8.0 * e, bh);
+        if self.ajustes {
+            // Volver y el título de la pantalla.
+            let r = R { x: x_izq - 6.0 * e, y: yb, w: paso, h: paso };
+            self.boton(r, Zona::Volver, '\u{E72B}', false);
+            let b = self.le.etiqueta("Ajustes", (14.0 * e).round(), 600, Fam::Sans, 0.0);
+            let y = ((bh - b.metrics().line_height) / 2.0).round();
+            self.le.pintar(&mut self.lienzo, &b, x_izq + paso + 2.0 * e, y, t.texto, Recorte::de(0.0, 0.0, w, h));
+        } else {
+            self.pintar_titulo(x_izq, x_der - 8.0 * e, bh);
+        }
 
         // Lista lateral.
         if self.lateral {
@@ -1155,6 +1253,7 @@ impl App {
                 }
             }
         }
+        self.pintar_globo();
     }
 
     fn icono(&mut self, glifo: char, r: R, tam: f32, color: Rgba) {
@@ -1208,6 +1307,9 @@ impl App {
         // Estado: palabras, sin guardar, error.
         let (estado, color) = if let Some(err) = &self.error_guardar {
             (format!("No se pudo guardar: {err}"), t.error)
+        } else if self.resaltar {
+            let n = self.resaltes.len();
+            (format!("Resaltando · {n} {}", if n == 1 { "resaltado" } else { "resaltados" }), t.tenue)
         } else if self.lectura {
             (format!("Solo lectura · {} palabras", self.palabras), t.tenue)
         } else {
@@ -1275,12 +1377,17 @@ impl App {
             self.entrada_todo = todo;
             self.entrada = guardada;
         } else {
-            let (txt, c) = if self.busqueda.is_empty() { ("Buscar", t.tenue) } else { (self.busqueda.as_str(), t.texto) };
+            let vacio = if self.resaltar { "Buscar en resaltados" } else { "Buscar" };
+            let (txt, c) = if self.busqueda.is_empty() { (vacio, t.tenue) } else { (self.busqueda.as_str(), t.texto) };
             let b = self.le.etiqueta(txt, tam, 400, Fam::Sans, bw - 40.0 * e);
             let ly = (by + (bhh - b.metrics().line_height) / 2.0).round();
             self.le.pintar(&mut self.lienzo, &b, tx, ly, c, Recorte::de(0.0, 0.0, w, h));
         }
         self.zonas.push((rb, Zona::Buscar));
+        if self.resaltar {
+            self.pintar_lista_resaltes(g, by + bhh + 10.0 * e);
+            return;
+        }
 
         // Notas de la carpeta.
         let ly0 = by + bhh + 10.0 * e;
@@ -1411,7 +1518,7 @@ impl App {
     fn cursor(&self) -> windows_sys::core::PCWSTR {
         match self.sobre {
             Some(Zona::Editor) => {
-                if self.lectura || tecla(VK_CONTROL) { IDC_ARROW } else { IDC_IBEAM }
+                if self.resaltar && !tecla(VK_CONTROL) { IDC_IBEAM } else if self.lectura || tecla(VK_CONTROL) { IDC_ARROW } else { IDC_IBEAM }
             }
             Some(Zona::Buscar) => IDC_IBEAM,
             Some(Zona::Titulo) if self.foco == Foco::Renombrar => IDC_IBEAM,
@@ -1432,6 +1539,18 @@ impl App {
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
                 TrackMouseEvent(&mut tme);
             }
+            self.repintar();
+        }
+        // Globo con la nota al pasar por un resaltado que la tiene.
+        let globo = if self.arrastre.is_none() && z == Some(Zona::Editor) && self.foco != Foco::Nota && !self.ajustes {
+            let (dx, dy) = self.a_doc(x, y);
+            let (Golpe::Texto { pos, .. } | Golpe::Casilla(pos)) = self.golpe_doc(dx, dy);
+            self.resaltes.iter().position(|r| !r.nota.is_empty() && r.interior.start <= pos && pos <= r.todo.end).map(|i| (i, x, y))
+        } else {
+            None
+        };
+        if globo.map(|g| g.0) != self.globo.map(|g| g.0) || (globo.is_some() && self.globo.is_some_and(|g| (g.1 - x).abs() + (g.2 - y).abs() > 24.0 * self.e)) {
+            self.globo = globo;
             self.repintar();
         }
         match self.arrastre {
@@ -1480,11 +1599,19 @@ impl App {
         if self.foco == Foco::Renombrar && z != Some(Zona::Titulo) {
             self.terminar_renombrar(true);
         }
+        if self.foco == Foco::Nota && z != Some(Zona::ResCaja) {
+            self.terminar_nota(false);
+        }
         match z {
             Some(Zona::Editor) => {
                 if self.foco == Foco::Buscar {
                     self.foco = Foco::Editor;
                 }
+                if self.foco == Foco::Nota {
+                    self.terminar_nota(false);
+                }
+                self.barra_res = None;
+                self.globo = None;
                 self.asegurar_disposicion();
                 let (dx, dy) = self.a_doc(x, y);
                 match self.golpe_doc(dx, dy) {
@@ -1493,7 +1620,7 @@ impl App {
                         self.tras_editar();
                         self.seguir_caret = false;
                     }
-                    Golpe::Texto { enlace: Some(u), .. } if self.lectura || tecla(VK_CONTROL) => self.abrir_enlace(&u),
+                    Golpe::Texto { enlace: Some(u), .. } if (self.lectura && !self.resaltar) || tecla(VK_CONTROL) => self.abrir_enlace(&u),
                     Golpe::Texto { pos, .. } | Golpe::Casilla(pos) => {
                         let pos = self.ed.ajustar(pos);
                         let extender = tecla(VK_SHIFT);
@@ -1509,6 +1636,7 @@ impl App {
                             _ => self.ed.mover(pos, extender),
                         }
                         self.x_deseada = None;
+                        self.sin_tocar = false;
                         self.congelado = Some(self.activos());
                         self.arrastre = Some(Arrastre::Seleccion);
                         self.parpadeo = true;
@@ -1545,10 +1673,14 @@ impl App {
     fn soltar(&mut self, x: f32, y: f32) {
         let z = self.zona_en(x, y);
         let presionado = self.presionado.take();
-        if self.arrastre.take().is_some() {
+        let arrastre = self.arrastre.take();
+        if arrastre.is_some() {
             unsafe { KillTimer(self.hwnd, T_ANIM) };
             if self.congelado.take().is_some() {
                 self.redisponer = true;
+            }
+            if self.resaltar && matches!(arrastre, Some(Arrastre::Seleccion)) {
+                self.tras_seleccion_resaltar();
             }
             self.repintar();
         }
@@ -1563,8 +1695,60 @@ impl App {
             }
             Zona::Nueva | Zona::VaciaNueva => self.nueva_nota(),
             Zona::Abrir | Zona::VaciaAbrir => self.pendientes.push(Orden::Dialogo),
+            // En modo resaltar, el esquema abre el panel de resaltados si estaba cerrado.
+            Zona::Esquema if self.resaltar && !self.lateral => {
+                self.lateral = true;
+                self.redisponer = true;
+            }
             Zona::Esquema => self.menu_esquema(),
-            Zona::Ajustes => self.menu_ajustes(),
+            Zona::Resaltar => self.alternar_resaltar(),
+            Zona::ResColor(k) => self.aplicar_color(k),
+            Zona::ResNota => self.empezar_nota(),
+            Zona::ResQuitar => self.quitar_resalte(),
+            Zona::ItemRes(i) => self.ir_a_resalte(i),
+            Zona::FiltroRes(k) => {
+                self.filtro_color = if self.filtro_color == Some(k) { None } else { Some(k) };
+                self.scroll_lat = 0.0;
+            }
+            Zona::Ajustes => self.abrir_ajustes(),
+            Zona::Volver => self.cerrar_ajustes(),
+            Zona::AjTema(k) => {
+                let mut p = nota::preferencias();
+                p.tema = k;
+                nota::guardar_preferencias(p);
+                self.revisar_tema();
+            }
+            Zona::AjZoom(d) => self.cambiar_zoom(d as f32 * 0.1),
+            Zona::AjAncho(k) => {
+                self.ancho = k;
+                let mut p = nota::preferencias();
+                p.ancho = k;
+                nota::guardar_preferencias(p);
+                self.redisponer = true;
+            }
+            Zona::AjLateral => {
+                self.lateral = !self.lateral;
+                self.redisponer = true;
+            }
+            Zona::AjEstilo(k) => {
+                let mut p = nota::preferencias();
+                p.estilo = k;
+                if k == 2 && (1..=2).contains(&p.asomo) {
+                    p.asomo = 0;
+                }
+                nota::guardar_preferencias(p);
+            }
+            Zona::AjAsomo(k) => {
+                let mut p = nota::preferencias();
+                if !(p.estilo == 2 && (1..=2).contains(&k)) {
+                    p.asomo = k;
+                    nota::guardar_preferencias(p);
+                }
+            }
+            Zona::AjColor(k) => {
+                self.poner_color_etiqueta(k);
+                self.vistas_aj = None;
+            }
             Zona::Lectura => self.alternar_lectura(),
             Zona::Fijar => {
                 self.fijada = !self.fijada;
@@ -1631,21 +1815,6 @@ impl App {
 
     fn elegido(&mut self, tipo: Menu, id: u32) {
         match tipo {
-            Menu::Ajustes => {
-                if (300..308).contains(&id) {
-                    self.poner_color_etiqueta((id - 300) as u8);
-                }
-                if (400..=402).contains(&id) {
-                    let mut p = nota::preferencias();
-                    p.estilo = (id - 400) as u8;
-                    nota::guardar_preferencias(p);
-                }
-                if (200..=203).contains(&id) {
-                    let mut p = nota::preferencias();
-                    p.asomo = (id - 200) as u8;
-                    nota::guardar_preferencias(p);
-                }
-            }
             Menu::Esquema => {
                 let titulos = self.titulos();
                 if let Some((_, _, pos)) = titulos.get(id as usize - 100) {
@@ -1687,6 +1856,12 @@ impl App {
     fn rueda(&mut self, d: f32, x: f32, _y: f32) {
         if tecla(VK_CONTROL) {
             self.cambiar_zoom(if d > 0.0 { 0.1 } else { -0.1 });
+            return;
+        }
+        if self.ajustes && x >= self.geo().lat {
+            let max = (self.alto_aj - self.geo().area.h).max(0.0);
+            self.scroll_aj = (self.scroll_aj - d * 80.0 * self.e).clamp(0.0, max);
+            self.repintar();
             return;
         }
         if self.lateral && x < self.geo().lat {
@@ -1772,12 +1947,22 @@ impl App {
         if self.foco != Foco::Editor {
             return self.tecla_entrada(vk, ctrl);
         }
+        if self.ajustes {
+            if vk == VK_ESCAPE || (ctrl && vk == 0xBC) {
+                self.cerrar_ajustes();
+                return true;
+            }
+            // Los atajos de ventana siguen; lo demás no toca la nota de atrás.
+            if !(ctrl && matches!(vk, 0x4E | 0x4F | 0x57 | 0x4C | 0x48)) {
+                return true;
+            }
+        }
         if ctrl && shift && vk == 0x4F {
             self.menu_esquema();
             return true;
         }
         if ctrl && vk == 0xBC {
-            self.menu_ajustes();
+            self.abrir_ajustes();
             return true;
         }
         // Ctrl+/ (en teclado español la barra es Mayús+7).
@@ -1805,6 +1990,10 @@ impl App {
                 }
                 0x45 => {
                     self.alternar_lectura();
+                    true
+                }
+                0x52 => {
+                    self.alternar_resaltar();
                     true
                 }
                 0x48 => {
@@ -1899,10 +2088,15 @@ impl App {
             }
         }
         if vk == VK_ESCAPE {
+            self.barra_res = None;
             if self.ed.seleccion().is_some() {
                 self.ed.ancla = None;
                 self.tras_mover();
             }
+            self.repintar();
+            return true;
+        }
+        if self.resaltar && self.tecla_resaltar(vk, ctrl, shift) {
             return true;
         }
         if self.lectura {
@@ -1965,6 +2159,15 @@ impl App {
     fn tecla_entrada(&mut self, vk: u16, ctrl: bool) -> bool {
         let es_buscar = self.foco == Foco::Buscar;
         match vk {
+            VK_RETURN if self.foco == Foco::Nota => self.terminar_nota(true),
+            VK_ESCAPE if self.foco == Foco::Nota => self.terminar_nota(false),
+            VK_RETURN if es_buscar && self.resaltar => {
+                self.bloques_al_dia();
+                if let Some(&i) = self.resaltes_visibles().first() {
+                    self.foco = Foco::Editor;
+                    self.ir_a_resalte(i);
+                }
+            }
             VK_RETURN => {
                 if es_buscar {
                     if let Some(&i) = self.items_visibles().first() {
@@ -2032,6 +2235,12 @@ impl App {
     }
 
     fn caracter(&mut self, c: u16) {
+        if std::mem::take(&mut self.tragar_char) && (c == 'n' as u16 || c == 'N' as u16) {
+            return;
+        }
+        if self.ajustes && self.foco == Foco::Editor {
+            return;
+        }
         let ch = if (0xD800..0xDC00).contains(&c) {
             self.sustituto = Some(c);
             return;
@@ -2223,11 +2432,397 @@ impl App {
     }
 
     fn alternar_lectura(&mut self) {
-        self.lectura = !self.lectura;
+        if self.resaltar {
+            // Del modo resaltar se pasa a lectura simple.
+            self.resaltar = false;
+            self.barra_res = None;
+            self.busqueda.clear();
+        } else {
+            self.lectura = !self.lectura;
+        }
         self.fuente = false;
         self.ed.ancla = None;
         self.redisponer = true;
         self.repintar();
+    }
+
+    // ───────────── Modo resaltar ─────────────
+
+    fn alternar_resaltar(&mut self) {
+        if self.nota.is_none() {
+            return;
+        }
+        if self.foco == Foco::Nota {
+            self.terminar_nota(false);
+        }
+        self.resaltar = !self.resaltar;
+        self.lectura = self.resaltar;
+        self.fuente = false;
+        self.ed.ancla = None;
+        self.barra_res = None;
+        self.globo = None;
+        self.busqueda.clear();
+        self.filtro_color = None;
+        self.scroll_lat = 0.0;
+        if self.foco == Foco::Buscar {
+            self.foco = Foco::Editor;
+        }
+        self.redisponer = true;
+        self.repintar();
+    }
+
+    /// Al soltar el ratón: con texto elegido aparece la barrita; un clic sobre un resaltado lo elige entero.
+    fn tras_seleccion_resaltar(&mut self) {
+        self.bloques_al_dia();
+        if let Some(sel) = self.ed.seleccion() {
+            // Dentro de un resaltado (aunque llegue a sus marcas): es ese.
+            let i = self.resaltes.iter().position(|r| r.todo.start <= sel.start && sel.end <= r.todo.end);
+            self.barra_res = Some(BarraRes { existente: i });
+        } else {
+            let p = self.ed.cursor;
+            match self.resaltes.iter().position(|r| r.interior.start <= p && p < r.todo.end) {
+                Some(i) => {
+                    let r = self.resaltes[i].interior.clone();
+                    self.ed.seleccionar(r);
+                    self.barra_res = Some(BarraRes { existente: Some(i) });
+                }
+                None => self.barra_res = None,
+            }
+        }
+    }
+
+    /// Teclas del modo resaltar: 1–5 color, N nota, Supr quitar, Ctrl+Z / Ctrl+Y.
+    fn tecla_resaltar(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        match vk {
+            0x31..=0x35 if !ctrl => {
+                if self.barra_res.is_none() {
+                    self.tras_seleccion_resaltar();
+                }
+                self.aplicar_color((vk - 0x31) as u8);
+            }
+            0x4E if !ctrl => {
+                if self.barra_res.is_none() {
+                    self.tras_seleccion_resaltar();
+                }
+                self.empezar_nota();
+                self.tragar_char = self.foco == Foco::Nota;
+            }
+            VK_DELETE => {
+                if self.barra_res.is_none() {
+                    self.tras_seleccion_resaltar();
+                }
+                self.quitar_resalte();
+            }
+            0x5A | 0x59 if ctrl => {
+                let hecho = if vk == 0x59 || shift { self.ed.rehacer() } else { self.ed.deshacer() };
+                if hecho {
+                    self.ed.ancla = None;
+                    self.tras_cambio_resalte();
+                }
+            }
+            _ => return false,
+        }
+        self.repintar();
+        true
+    }
+
+    fn resalte_de_barra(&self) -> Option<Resalte> {
+        self.barra_res?.existente.and_then(|i| self.resaltes.get(i)).cloned()
+    }
+
+    fn aplicar_color(&mut self, k: u8) {
+        self.ultimo_color = k;
+        self.bloques_al_dia();
+        let cambio = match self.resalte_de_barra() {
+            Some(r) => Some(resaltes::cambiar(&self.ed.texto, &r, k, &r.nota)),
+            None => self.ed.seleccion().and_then(|sel| resaltes::resaltar(&self.ed.texto, &self.bloques, sel, k, "")),
+        };
+        self.aplicar_cambio(cambio);
+    }
+
+    fn quitar_resalte(&mut self) {
+        self.bloques_al_dia();
+        let cambio = self.resalte_de_barra().map(|r| resaltes::quitar(&self.ed.texto, &r));
+        self.aplicar_cambio(cambio);
+    }
+
+    fn aplicar_cambio(&mut self, cambio: Option<(Range<usize>, String)>) {
+        self.barra_res = None;
+        if let Some((r, s)) = cambio {
+            self.ed.reemplazar(r, &s, false);
+            self.ed.ancla = None;
+            self.tras_cambio_resalte();
+        } else {
+            self.repintar();
+        }
+    }
+
+    /// Como `tras_editar`, pero sin mover la vista: el texto cambió solo en las marcas.
+    fn tras_cambio_resalte(&mut self) {
+        self.tras_editar();
+        self.seguir_caret = false;
+    }
+
+    fn empezar_nota(&mut self) {
+        if self.barra_res.is_none() {
+            return;
+        }
+        self.entrada = self.resalte_de_barra().map(|r| r.nota).unwrap_or_default();
+        self.entrada_todo = false;
+        self.foco = Foco::Nota;
+        self.repintar();
+    }
+
+    fn terminar_nota(&mut self, guardar: bool) {
+        self.foco = Foco::Editor;
+        let nota = std::mem::take(&mut self.entrada);
+        if !guardar || self.barra_res.is_none() {
+            self.repintar();
+            return;
+        }
+        self.bloques_al_dia();
+        let cambio = match self.resalte_de_barra() {
+            Some(r) => Some(resaltes::cambiar(&self.ed.texto, &r, r.color, &nota)),
+            None => self.ed.seleccion().and_then(|sel| resaltes::resaltar(&self.ed.texto, &self.bloques, sel, self.ultimo_color, &nota)),
+        };
+        self.aplicar_cambio(cambio);
+    }
+
+    fn ir_a_resalte(&mut self, i: usize) {
+        if self.foco == Foco::Nota {
+            self.terminar_nota(false);
+        }
+        self.bloques_al_dia();
+        let Some(r) = self.resaltes.get(i).map(|r| r.interior.clone()) else { return };
+        self.ir_a(r.start);
+        self.ed.seleccionar(r);
+        self.barra_res = Some(BarraRes { existente: Some(i) });
+        self.repintar();
+    }
+
+    /// Los resaltados que deja ver el buscador y el filtro de color.
+    fn resaltes_visibles(&self) -> Vec<usize> {
+        let q = self.busqueda.trim().to_lowercase();
+        self.resaltes
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| self.filtro_color.is_none_or(|c| c == r.color))
+            .filter(|(_, r)| q.is_empty() || self.ed.texto[r.interior.clone()].to_lowercase().contains(&q) || r.nota.to_lowercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Dónde se ve en la ventana una posición del texto: (x, y de arriba, alto de la línea).
+    fn en_pantalla(&self, g: &Geo, p: usize) -> Option<(f32, f32, f32)> {
+        let c = self.caja_de(p)?;
+        let (x, y, h) = c.caret(p, &self.m())?;
+        Some((g.col_x + x, g.area.y + g.arriba - self.scroll + c.y + y, h))
+    }
+
+    /// La barrita sobre la selección: cinco colores, Nota y (si ya es un resaltado) Quitar. Si se está escribiendo
+    /// la nota, en su lugar va la cajita de la nota.
+    fn pintar_barra_res(&mut self, g: &Geo) {
+        let Some(barra) = self.barra_res else { return };
+        let rango = match barra.existente.and_then(|i| self.resaltes.get(i)) {
+            Some(r) => r.interior.clone(),
+            None => match self.ed.seleccion() {
+                Some(r) => r,
+                None => return,
+            },
+        };
+        let (Some((x0, y0, _)), Some((_, y1, h1))) = (self.en_pantalla(g, rango.start), self.en_pantalla(g, rango.end)) else { return };
+        let e = self.e;
+        let t = self.tema.clone();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let todo = Recorte::de(0.0, 0.0, w, h);
+        let actual = self.resalte_de_barra();
+        let escribiendo = self.foco == Foco::Nota;
+
+        let alto = if escribiendo { (78.0 * e).round() } else { (40.0 * e).round() };
+        let (d, paso) = ((20.0 * e).round(), (28.0 * e).round());
+        let b_nota = self.le.etiqueta(if actual.as_ref().is_some_and(|r| !r.nota.is_empty()) { "Editar nota" } else { "Nota" }, (12.5 * e).round(), 500, Fam::Sans, 0.0);
+        let b_quitar = self.le.etiqueta("Quitar", (12.5 * e).round(), 500, Fam::Sans, 0.0);
+        let ancho_botones = 12.0 * e + 5.0 * paso + 10.0 * e + letras::ancho(&b_nota) + 34.0 * e + if actual.is_some() { letras::ancho(&b_quitar) + 24.0 * e } else { 0.0 } + 6.0 * e;
+        let ancho = if escribiendo { (360.0 * e).min(g.area.w - 16.0 * e) } else { ancho_botones };
+        let x = (x0 - 10.0 * e).clamp(g.area.x + 8.0 * e, (w - ancho - 8.0 * e).max(g.area.x + 8.0 * e)).round();
+        let mut y = (y0 - alto - 8.0 * e).round();
+        if y < g.area.y + 4.0 * e {
+            y = (y1 + h1 + 8.0 * e).round();
+        }
+        pincel::sombra(&mut self.lienzo, x, y, ancho, alto, 10.0 * e, 6.0 * e, 14.0 * e, [0, 0, 0, if t.oscuro { 130 } else { 40 }]);
+        pincel::rect(&mut self.lienzo, x, y, ancho, alto, 10.0 * e, t.superficie2);
+        pincel::borde(&mut self.lienzo, x, y, ancho, alto, 10.0 * e, e.max(1.0), t.borde);
+
+        if escribiendo {
+            let b = self.le.etiqueta("Nota del resaltado", (11.5 * e).round(), 600, Fam::Sans, 0.0);
+            self.le.pintar(&mut self.lienzo, &b, x + 12.0 * e, y + 8.0 * e, t.tenue, todo);
+            let caja = R { x: x + 10.0 * e, y: y + 26.0 * e, w: ancho - 20.0 * e, h: (28.0 * e).round() };
+            pincel::rect(&mut self.lienzo, caja.x, caja.y, caja.w, caja.h, 6.0 * e, t.fondo);
+            pincel::borde(&mut self.lienzo, caja.x, caja.y, caja.w, caja.h, 6.0 * e, (1.5 * e).round(), t.acento);
+            self.pintar_entrada(caja.x + 8.0 * e, caja.y, caja.w - 16.0 * e, caja.h, (13.0 * e).round(), 400);
+            self.zonas.push((R { x, y, w: ancho, h: alto }, Zona::ResCaja));
+            let b = self.le.etiqueta("Enter guarda · Esc cancela", (11.0 * e).round(), 400, Fam::Sans, 0.0);
+            self.le.pintar(&mut self.lienzo, &b, x + 12.0 * e, caja.y + caja.h + 4.0 * e, t.tenue, todo);
+            return;
+        }
+
+        // Colores.
+        let cy = y + alto / 2.0;
+        for k in 0..5u8 {
+            let cx = x + 12.0 * e + k as f32 * paso + d / 2.0;
+            let c = resaltes::COLORES[k as usize].2;
+            let z = Zona::ResColor(k);
+            if actual.as_ref().is_some_and(|r| r.color == k) {
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 3.0 * e, t.texto);
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 1.5 * e, t.superficie2);
+            } else if self.sobre == Some(z) {
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 3.0 * e, t.borde);
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 1.5 * e, t.superficie2);
+            }
+            pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0, [c[0], c[1], c[2], 255]);
+            self.zonas.push((R { x: cx - paso / 2.0, y, w: paso, h: alto }, z));
+        }
+        let mut bx = x + 12.0 * e + 5.0 * paso + 4.0 * e;
+        pincel::rect(&mut self.lienzo, bx, y + 9.0 * e, e.max(1.0), alto - 18.0 * e, 0.0, t.borde);
+        bx += 6.0 * e;
+        for (z, b, glifo) in [(Zona::ResNota, b_nota, '\u{E70F}'), (Zona::ResQuitar, b_quitar, '\u{E894}')] {
+            if z == Zona::ResQuitar && actual.is_none() {
+                continue;
+            }
+            let bw = letras::ancho(&b) + if z == Zona::ResNota { 34.0 } else { 24.0 } * e;
+            let r = R { x: bx, y: y + 5.0 * e, w: bw, h: alto - 10.0 * e };
+            if self.sobre == Some(z) {
+                pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 7.0 * e, t.superficie);
+            }
+            let mut tx = r.x + 10.0 * e;
+            if z == Zona::ResNota {
+                self.icono(glifo, R { x: r.x + 4.0 * e, y: r.y, w: 20.0 * e, h: r.h }, 12.0, t.suave);
+                tx = r.x + 26.0 * e;
+            }
+            let color = if z == Zona::ResQuitar { t.error } else { t.texto };
+            self.le.pintar(&mut self.lienzo, &b, tx, (r.y + (r.h - b.metrics().line_height) / 2.0).round(), color, todo);
+            self.zonas.push((r, z));
+            bx += bw + 2.0 * e;
+        }
+    }
+
+    /// El globo con la nota de un resaltado, junto al ratón.
+    fn pintar_globo(&mut self) {
+        let Some((i, mx, my)) = self.globo else { return };
+        let Some(nota) = self.resaltes.get(i).map(|r| r.nota.clone()) else { return };
+        let e = self.e;
+        let t = self.tema.clone();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let tam = (12.5 * e).round();
+        let lineas = self.envolver(&nota, tam, 260.0 * e);
+        let bufs: Vec<_> = lineas.iter().map(|l| self.le.etiqueta(l, tam, 400, Fam::Sans, 0.0)).collect();
+        let lh = bufs.first().map(|b| b.metrics().line_height).unwrap_or(tam * 1.3);
+        let bw = bufs.iter().map(|b| letras::ancho(b)).fold(0.0, f32::max) + 24.0 * e;
+        let bh = lh * bufs.len() as f32 + 18.0 * e;
+        let x = (mx + 12.0 * e).min(w - bw - 6.0 * e).max(6.0 * e);
+        let mut y = my + 20.0 * e;
+        if y + bh > h - 6.0 * e {
+            y = my - bh - 10.0 * e;
+        }
+        let c = resaltes::COLORES[(self.resaltes[i].color as usize).min(4)].2;
+        pincel::sombra(&mut self.lienzo, x, y, bw, bh, 8.0 * e, 4.0 * e, 10.0 * e, [0, 0, 0, if t.oscuro { 120 } else { 35 }]);
+        pincel::rect(&mut self.lienzo, x, y, bw, bh, 8.0 * e, t.superficie2);
+        pincel::borde(&mut self.lienzo, x, y, bw, bh, 8.0 * e, e.max(1.0), t.borde);
+        pincel::rect(&mut self.lienzo, x + 6.0 * e, y + 8.0 * e, (3.0 * e).round(), bh - 16.0 * e, 1.5 * e, [c[0], c[1], c[2], 255]);
+        let todo = Recorte::de(0.0, 0.0, w, h);
+        for (k, b) in bufs.iter().enumerate() {
+            self.le.pintar(&mut self.lienzo, b, x + 16.0 * e, y + 9.0 * e + k as f32 * lh, t.texto, todo);
+        }
+    }
+
+    /// Parte un texto en líneas que quepan en `max` (respeta los saltos de la nota).
+    fn envolver(&mut self, texto: &str, tam: f32, max: f32) -> Vec<String> {
+        let mut lineas = vec![];
+        for parrafo in texto.split('\n') {
+            let mut actual = String::new();
+            for palabra in parrafo.split(' ') {
+                let prueba = if actual.is_empty() { palabra.to_string() } else { format!("{actual} {palabra}") };
+                if !actual.is_empty() && letras::ancho(&self.le.etiqueta(&prueba, tam, 400, Fam::Sans, 0.0)) > max {
+                    lineas.push(std::mem::replace(&mut actual, palabra.to_string()));
+                } else {
+                    actual = prueba;
+                }
+            }
+            lineas.push(actual);
+        }
+        lineas
+    }
+
+    /// El panel de resaltados (en lugar de la lista de notas): filtro de color y una fila por resaltado.
+    fn pintar_lista_resaltes(&mut self, g: &Geo, y0: f32) {
+        let e = self.e;
+        let t = self.tema.clone();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let lw = g.lat;
+        // Filtro por color.
+        let d = (16.0 * e).round();
+        let paso = (26.0 * e).round();
+        let cy = y0 + d / 2.0;
+        for k in 0..5u8 {
+            let cx = 20.0 * e + k as f32 * paso;
+            let c = resaltes::COLORES[k as usize].2;
+            let z = Zona::FiltroRes(k);
+            if self.filtro_color == Some(k) {
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 3.0 * e, t.texto);
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 1.5 * e, t.lateral);
+            } else if self.sobre == Some(z) {
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 3.0 * e, t.borde);
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 1.5 * e, t.lateral);
+            }
+            pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0, [c[0], c[1], c[2], 255]);
+            self.zonas.push((R { x: cx - paso / 2.0, y: y0 - 4.0 * e, w: paso, h: d + 8.0 * e }, z));
+        }
+        let vis = self.resaltes_visibles();
+        let cuenta = self.le.etiqueta(&format!("{}", vis.len()), (12.0 * e).round(), 400, Fam::Sans, 0.0);
+        self.le.pintar(&mut self.lienzo, &cuenta, lw - letras::ancho(&cuenta) - 16.0 * e, (cy - cuenta.metrics().line_height / 2.0).round(), t.tenue, Recorte::de(0.0, 0.0, w, h));
+
+        let ly0 = y0 + d + 12.0 * e;
+        let fila = (60.0 * e).round();
+        let max_scroll = (vis.len() as f32 * fila - (h - ly0)).max(0.0);
+        self.scroll_lat = self.scroll_lat.clamp(0.0, max_scroll);
+        let rec = Recorte::de(0.0, ly0, lw, h - ly0);
+        if vis.is_empty() {
+            let (a, b) = if self.resaltes.is_empty() { ("Todavía no hay resaltados", "Selecciona texto y elige un color.") } else { ("Nada coincide", "") };
+            for (k, (txt, c)) in [(a, t.suave), (b, t.tenue)].into_iter().enumerate() {
+                let bb = self.le.etiqueta(txt, (12.5 * e).round(), 400, Fam::Sans, lw - 24.0 * e);
+                let bw = letras::ancho(&bb);
+                self.le.pintar(&mut self.lienzo, &bb, ((lw - bw) / 2.0).round(), ly0 + 20.0 * e + k as f32 * 20.0 * e, c, rec);
+            }
+        }
+        let elegido = self.resalte_de_barra().map(|r| r.interior.start);
+        for (k, &i) in vis.iter().enumerate() {
+            let y = ly0 + k as f32 * fila - self.scroll_lat;
+            if y + fila < ly0 {
+                continue;
+            }
+            if y > h {
+                break;
+            }
+            let r = self.resaltes[i].clone();
+            let caja = R { x: 8.0 * e, y, w: lw - 16.0 * e, h: fila - 4.0 * e };
+            let z = Zona::ItemRes(i);
+            let fondo = if elegido == Some(r.interior.start) { t.superficie2 } else if self.sobre == Some(z) { t.superficie } else { [0, 0, 0, 0] };
+            if fondo[3] > 0 {
+                pincel::rect(&mut self.lienzo, caja.x, caja.y, caja.w, caja.h, 8.0 * e, fondo);
+            }
+            let c = resaltes::COLORES[(r.color as usize).min(4)].2;
+            pincel::rect(&mut self.lienzo, caja.x + 6.0 * e, caja.y + 9.0 * e, (3.0 * e).round(), caja.h - 18.0 * e, 1.5 * e, [c[0], c[1], c[2], 255]);
+            let px = caja.x + 18.0 * e;
+            let ancho_t = caja.w - 28.0 * e;
+            let limpio: String = self.ed.texto[r.interior.clone()].replace('\n', " ").replace(['*', '`', '_', '[', ']'], "");
+            let b = self.le.etiqueta(limpio.trim(), (13.0 * e).round(), 500, Fam::Sans, ancho_t);
+            self.le.pintar(&mut self.lienzo, &b, px, caja.y + 9.0 * e, t.texto, rec);
+            let (nota, cn) = if r.nota.is_empty() { ("Sin nota".to_string(), t.tenue) } else { (r.nota.replace('\n', " "), t.suave) };
+            let bn = self.le.etiqueta(&nota, (12.0 * e).round(), 400, Fam::Sans, ancho_t);
+            self.le.pintar(&mut self.lienzo, &bn, px, caja.y + 31.0 * e, cn, rec);
+            let rz = R { x: caja.x, y: caja.y.max(ly0), w: caja.w, h: (caja.y + caja.h - caja.y.max(ly0)).max(0.0) };
+            self.zonas.push((rz, z));
+        }
     }
 
     fn titulos(&self) -> Vec<(u8, String, usize)> {
@@ -2255,38 +2850,263 @@ impl App {
         self.pendientes.push(Orden::Menu { tipo: Menu::Esquema, opciones, x: pt.x, y: pt.y });
     }
 
-    fn menu_ajustes(&mut self) {
-        let nombres = ["Discreto: una franja", "Medio: se ve la inicial", "Amplio: y parte del nombre", "Completo: la etiqueta entera"];
-        let actual = nota::preferencias().asomo.min(3) as usize;
-        let estilo = nota::preferencias().estilo.min(2) as usize;
-        let mut opciones = vec![(1, "Estilo de las etiquetas al esconder (Ctrl+H):".to_string(), false)];
-        for (k, n) in ["Píldora: círculo con la inicial", "Cristal: teñida del color de la nota", "Línea que se abre en tarjeta"].iter().enumerate() {
-            let marca = if estilo == k { "✓  " } else { "      " };
-            opciones.push((400 + k as u32, format!("{marca}{n}"), true));
+    fn abrir_ajustes(&mut self) {
+        if self.ajustes {
+            return self.cerrar_ajustes();
         }
-        opciones.push((0, String::new(), false));
-        opciones.push((3, "Cuánto se ve sin el ratón encima:".to_string(), false));
-        for (k, n) in nombres.iter().enumerate() {
-            let marca = if actual == k { "✓  " } else { "      " };
-            // La línea que se abre siempre es una rayita en reposo (o la tarjeta entera, si se elige completo).
-            opciones.push((200 + k as u32, format!("{marca}{n}"), !(estilo == 2 && (1..=2).contains(&k))));
+        if self.foco == Foco::Renombrar {
+            self.terminar_renombrar(true);
         }
-        if self.nota.is_some() {
-            let actual = self.color_etiqueta() as usize;
-            opciones.push((0, String::new(), false));
-            opciones.push((2, "Color de la etiqueta de esta nota:".to_string(), false));
-            for (k, (n, _)) in crate::tema::COLORES_ETIQUETA.iter().enumerate() {
-                let marca = if actual == k { "✓  " } else { "      " };
-                opciones.push((300 + k as u32, format!("{marca}{n}"), true));
+        self.foco = Foco::Editor;
+        self.ajustes = true;
+        self.scroll_aj = 0.0;
+        self.vistas_aj = None;
+        self.repintar();
+    }
+
+    fn cerrar_ajustes(&mut self) {
+        self.ajustes = false;
+        self.vistas_aj = None;
+        self.redisponer = true;
+        self.repintar();
+    }
+
+    /// La pantalla de ajustes: apariencia arriba y, debajo, las etiquetas del separador con una vista previa
+    /// de cada estilo dibujada de verdad.
+    fn pintar_ajustes(&mut self, g: &Geo) {
+        let e = self.e;
+        let t = self.tema.clone();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let prefs = nota::preferencias();
+        // En una ventana ancha, dos columnas: apariencia a la izquierda y etiquetas a la derecha.
+        let dos = g.area.w >= 1180.0 * e;
+        let hueco_col = (56.0 * e).round();
+        let col_w = if dos {
+            ((g.area.w - 2.0 * 48.0 * e - hueco_col) / 2.0).min(600.0 * e).round()
+        } else {
+            (g.area.w - 2.0 * (if g.area.w > 640.0 * e { 48.0 } else { 24.0 }) * e).min(600.0 * e).max(200.0 * e).round()
+        };
+        let total = if dos { 2.0 * col_w + hueco_col } else { col_w };
+        let mut x0 = (g.area.x + (g.area.w - total) / 2.0).round();
+        let rec = Recorte::de(g.area.x, g.area.y, g.area.w, g.area.h);
+        let mut y = g.area.y + (18.0 * e).round() - self.scroll_aj;
+        let y_ini = y;
+
+        // Pequeñas piezas de texto.
+        let seccion = |s: &mut Self, x0: f32, y: &mut f32, txt: &str| {
+            let b = s.le.etiqueta(txt, (11.5 * e).round(), 650, Fam::Sans, 0.0);
+            s.le.pintar(&mut s.lienzo, &b, x0, *y, t.tenue, rec);
+            *y += b.metrics().line_height + (10.0 * e).round();
+        };
+        let rotulo = |s: &mut Self, x0: f32, y: &mut f32, txt: &str, ayuda: &str| {
+            let b = s.le.etiqueta(txt, (13.5 * e).round(), 600, Fam::Sans, col_w);
+            s.le.pintar(&mut s.lienzo, &b, x0, *y, t.texto, rec);
+            *y += b.metrics().line_height;
+            if !ayuda.is_empty() {
+                let b = s.le.etiqueta(ayuda, (12.0 * e).round(), 400, Fam::Sans, col_w);
+                s.le.pintar(&mut s.lienzo, &b, x0, *y, t.tenue, rec);
+                *y += b.metrics().line_height;
+            }
+            *y += (8.0 * e).round();
+        };
+
+        // ── Apariencia ──
+        seccion(self, x0, &mut y, "APARIENCIA");
+        rotulo(self, x0, &mut y, "Tema", "");
+        let temas: Vec<(Zona, String, bool)> = ["Como Windows", "Claro", "Oscuro"].iter().enumerate().map(|(k, n)| (Zona::AjTema(k as u8), n.to_string(), true)).collect();
+        y = self.segmentos(x0, y, col_w, &temas, prefs.tema.min(2) as usize, rec) + (20.0 * e).round();
+
+        rotulo(self, x0, &mut y, "Tamaño del texto", "También con Ctrl + rueda del ratón.");
+        let tz = vec![(Zona::AjZoom(-1), "−".to_string(), self.zoom > 0.71), (Zona::AjZoom(0), format!("{} %", (self.zoom * 100.0).round()), true), (Zona::AjZoom(1), "+".to_string(), self.zoom < 1.79)];
+        y = self.segmentos(x0, y, (220.0 * e).min(col_w), &tz, usize::MAX, rec) + (20.0 * e).round();
+
+        rotulo(self, x0, &mut y, "Ancho del texto", "Cómodo es lo mejor para leer; los otros aprovechan las ventanas grandes.");
+        let ta: Vec<(Zona, String, bool)> = ["Cómodo", "Amplio", "Toda la ventana"].iter().enumerate().map(|(k, n)| (Zona::AjAncho(k as u8), n.to_string(), true)).collect();
+        y = self.segmentos(x0, y, col_w, &ta, self.ancho.min(2) as usize, rec) + (20.0 * e).round();
+
+        // Interruptor de la lista lateral.
+        let fila = R { x: x0, y, w: col_w, h: (40.0 * e).round() };
+        let sobre = self.sobre == Some(Zona::AjLateral);
+        pincel::rect(&mut self.lienzo, fila.x, fila.y, fila.w, fila.h, 10.0 * e, if sobre { t.superficie2 } else { t.superficie });
+        let b = self.le.etiqueta("Lista de notas a un lado", (13.0 * e).round(), 500, Fam::Sans, col_w - 80.0 * e);
+        self.le.pintar(&mut self.lienzo, &b, fila.x + 14.0 * e, (fila.y + (fila.h - b.metrics().line_height) / 2.0).round(), t.texto, rec);
+        let (iw, ih) = ((36.0 * e).round(), (20.0 * e).round());
+        let (ix, iy) = (fila.x + fila.w - iw - 14.0 * e, (fila.y + (fila.h - ih) / 2.0).round());
+        pincel::rect(&mut self.lienzo, ix, iy, iw, ih, ih / 2.0, if self.lateral { t.acento } else { t.borde });
+        let cx = if self.lateral { ix + iw - ih / 2.0 } else { ix + ih / 2.0 };
+        pincel::circulo(&mut self.lienzo, cx, iy + ih / 2.0, ih / 2.0 - 3.0 * e, [255, 255, 255, 255]);
+        self.zonas.push((fila, Zona::AjLateral));
+        y += fila.h + (30.0 * e).round();
+
+        // ── Etiquetas ──
+        let y_izq = y;
+        if dos {
+            x0 += col_w + hueco_col;
+            y = y_ini;
+        }
+        seccion(self, x0, &mut y, "ETIQUETAS AL ESCONDER (CTRL + H)");
+        rotulo(self, x0, &mut y, "Estilo", "Se usa la próxima vez que escondas una nota.");
+        let vistas = self.vistas_ajustes(prefs.estilo.min(2));
+        let hueco = (10.0 * e).round();
+        let cw = ((col_w - 2.0 * hueco) / 3.0).floor();
+        let ch = (96.0 * e).round();
+        let nombres = ["Píldora", "Cristal", "Línea que se abre"];
+        for k in 0..3usize {
+            let r = R { x: x0 + k as f32 * (cw + hueco), y, w: cw, h: ch + (30.0 * e).round() };
+            let elegido = prefs.estilo.min(2) as usize == k;
+            let sobre = self.sobre == Some(Zona::AjEstilo(k as u8));
+            pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 12.0 * e, if sobre { t.superficie2 } else { t.superficie });
+            // El borde derecho de la tarjeta hace de borde de la pantalla.
+            let (px, py, pw, ph) = (r.x + 6.0 * e, r.y + 6.0 * e, r.w - 6.0 * e, ch - 6.0 * e);
+            if let Some(img) = vistas.estilos.get(k) {
+                let k_esc = (pw / img.width() as f32).min(ph / img.height() as f32).min(1.0);
+                let (iw, ih) = (img.width() as f32 * k_esc, img.height() as f32 * k_esc);
+                pincel::imagen(&mut self.lienzo, img, (px + pw - iw).round(), (py + (ph - ih) / 2.0).round(), iw, ih, 0.0);
+            }
+            let b = self.le.etiqueta(nombres[k], (12.5 * e).round(), if elegido { 600 } else { 400 }, Fam::Sans, r.w - 16.0 * e);
+            let bw = letras::ancho(&b);
+            self.le.pintar(&mut self.lienzo, &b, (r.x + (r.w - bw) / 2.0).round(), r.y + ch + 4.0 * e, if elegido { t.texto } else { t.suave }, rec);
+            if elegido {
+                pincel::borde(&mut self.lienzo, r.x, r.y, r.w, r.h, 12.0 * e, (2.0 * e).round(), t.acento);
+            } else {
+                pincel::borde(&mut self.lienzo, r.x, r.y, r.w, r.h, 12.0 * e, e.max(1.0), t.borde);
+            }
+            self.zonas.push((r, Zona::AjEstilo(k as u8)));
+        }
+        y += ch + (30.0 * e).round() + (24.0 * e).round();
+
+        let linea = prefs.estilo == 2;
+        rotulo(self, x0, &mut y, "Cuánto se ve sin el ratón encima", if linea { "Con la línea que se abre: la rayita, o la tarjeta siempre abierta." } else { "Al pasar el ratón sale entera." });
+        // Cuatro tarjetas: el borde derecho es el de la pantalla y se ve lo que asoma en cada nivel.
+        let hueco = (10.0 * e).round();
+        let cw = ((col_w - 3.0 * hueco) / 4.0).floor();
+        let ch = (76.0 * e).round();
+        for (k, nombre) in ["Discreto", "Medio", "Amplio", "Completo"].iter().enumerate() {
+            let activo = !(linea && (1..=2).contains(&k));
+            let r = R { x: x0 + k as f32 * (cw + hueco), y, w: cw, h: ch + (28.0 * e).round() };
+            let elegido = prefs.asomo.min(3) as usize == k;
+            let sobre = activo && self.sobre == Some(Zona::AjAsomo(k as u8));
+            pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 12.0 * e, if sobre { t.superficie2 } else { t.superficie });
+            if let Some(img) = vistas.niveles.get(k).filter(|_| activo) {
+                let (pw, ph) = (r.w - 6.0 * e, ch - 8.0 * e);
+                // La misma escala en las cuatro (la de la etiqueta entera), para comparar de verdad.
+                let ref_ = vistas.niveles.iter().max_by_key(|p| p.width()).unwrap_or(img);
+                let k_esc = (pw / ref_.width() as f32).min(ph / ref_.height() as f32).min(1.0);
+                let (iw, ih) = (img.width() as f32 * k_esc, img.height() as f32 * k_esc);
+                pincel::imagen(&mut self.lienzo, img, (r.x + r.w - iw).round(), (r.y + 4.0 * e + (ph - ih) / 2.0).round(), iw, ih, 0.0);
+            }
+            let color = if !activo { t.borde } else if elegido { t.texto } else { t.suave };
+            let b = self.le.etiqueta(nombre, (12.5 * e).round(), if elegido { 600 } else { 400 }, Fam::Sans, r.w - 12.0 * e);
+            let bw = letras::ancho(&b);
+            self.le.pintar(&mut self.lienzo, &b, (r.x + (r.w - bw) / 2.0).round(), r.y + ch + 3.0 * e, color, rec);
+            if elegido {
+                pincel::borde(&mut self.lienzo, r.x, r.y, r.w, r.h, 12.0 * e, (2.0 * e).round(), t.acento);
+            } else {
+                pincel::borde(&mut self.lienzo, r.x, r.y, r.w, r.h, 12.0 * e, e.max(1.0), t.borde);
+            }
+            if activo {
+                self.zonas.push((r, Zona::AjAsomo(k as u8)));
             }
         }
-        let (x, y) = match self.zonas.iter().find(|(_, z)| *z == Zona::Ajustes) {
-            Some((r, _)) => (r.x, r.y + r.h),
-            None => (self.w as f32 / 2.0, BARRA * self.e),
-        };
-        let mut pt = POINT { x: x as i32, y: y as i32 };
-        unsafe { ClientToScreen(self.hwnd, &mut pt) };
-        self.pendientes.push(Orden::Menu { tipo: Menu::Ajustes, opciones, x: pt.x, y: pt.y });
+        y += ch + (28.0 * e).round() + (24.0 * e).round();
+
+        if self.nota.is_some() {
+            rotulo(self, x0, &mut y, "Color de la etiqueta de esta nota", "Cada nota guarda el suyo (también con clic derecho en la etiqueta).");
+            let actual = self.color_etiqueta() as usize;
+            let d = (30.0 * e).round();
+            let paso = d + (10.0 * e).round();
+            for (k, (nombre, c)) in crate::tema::COLORES_ETIQUETA.iter().enumerate() {
+                let c = if k == 0 { t.acento } else { *c };
+                let r = R { x: x0 + k as f32 * paso, y, w: d, h: d };
+                let (cx, cy) = (r.x + d / 2.0, r.y + d / 2.0);
+                if actual == k {
+                    pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 3.0 * e, t.texto);
+                    pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 1.0 * e, t.fondo);
+                } else if self.sobre == Some(Zona::AjColor(k as u8)) {
+                    pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 3.0 * e, t.borde);
+                    pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 + 1.0 * e, t.fondo);
+                }
+                pincel::circulo(&mut self.lienzo, cx, cy, d / 2.0 - 1.0 * e, c);
+                let _ = nombre;
+                self.zonas.push((r, Zona::AjColor(k as u8)));
+            }
+            y += d + (28.0 * e).round();
+        }
+
+        // Pie.
+        y = y.max(y_izq);
+        x0 = (g.area.x + (g.area.w - total) / 2.0).round();
+        let b = self.le.etiqueta(&format!("Folio {} · Esc para volver a la nota", env!("CARGO_PKG_VERSION")), (11.5 * e).round(), 400, Fam::Sans, col_w);
+        self.le.pintar(&mut self.lienzo, &b, x0, y, t.tenue, rec);
+        y += b.metrics().line_height + (24.0 * e).round();
+
+        self.alto_aj = y - y_ini + (18.0 * e).round();
+        let max = (self.alto_aj - g.area.h).max(0.0);
+        if self.scroll_aj > max {
+            self.scroll_aj = max;
+        }
+        let _ = (w, h);
+    }
+
+    /// Control de opciones en fila (como pestañas). `actual` = usize::MAX si ninguna va marcada.
+    /// Devuelve dónde termina.
+    fn segmentos(&mut self, x: f32, y: f32, ancho: f32, opciones: &[(Zona, String, bool)], actual: usize, rec: Recorte) -> f32 {
+        let e = self.e;
+        let t = self.tema.clone();
+        let alto = (34.0 * e).round();
+        let pad = (3.0 * e).round();
+        pincel::rect(&mut self.lienzo, x, y, ancho, alto, 10.0 * e, t.superficie);
+        let n = opciones.len().max(1) as f32;
+        let cw = (ancho - 2.0 * pad) / n;
+        for (k, (z, txt, activo)) in opciones.iter().enumerate() {
+            let r = R { x: (x + pad + k as f32 * cw).round(), y: y + pad, w: cw.round(), h: alto - 2.0 * pad };
+            let elegido = k == actual;
+            if elegido {
+                pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 8.0 * e, t.superficie2);
+                pincel::borde(&mut self.lienzo, r.x, r.y, r.w, r.h, 8.0 * e, e.max(1.0), t.borde);
+            } else if *activo && self.sobre == Some(*z) {
+                pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 8.0 * e, con_alfa(t.superficie2, 160));
+            }
+            let color = if !activo { t.borde } else if elegido { t.texto } else { t.suave };
+            let b = self.le.etiqueta(txt, (12.5 * e).round(), if elegido { 600 } else { 400 }, Fam::Sans, r.w - 8.0 * e);
+            let bw = letras::ancho(&b);
+            self.le.pintar(&mut self.lienzo, &b, (r.x + (r.w - bw) / 2.0).round(), (r.y + (r.h - b.metrics().line_height) / 2.0).round(), color, rec);
+            if *activo {
+                self.zonas.push((r, *z));
+            }
+        }
+        y + alto
+    }
+
+    /// Las vistas previas de los ajustes, con el nombre y el color de esta nota: los tres estilos enteros y,
+    /// del estilo elegido, lo que asoma en cada nivel. Se rehacen solo si cambia algo.
+    fn vistas_ajustes(&mut self, estilo: u8) -> Vistas {
+        let clave = taller::clave((self.color_etiqueta(), self.tema.oscuro, self.e.to_bits(), self.titulo(), self.palabras, estilo));
+        if let Some((k, v)) = &self.vistas_aj {
+            if *k == clave {
+                return v.clone();
+            }
+        }
+        let estilos = vec![self.pestana_pildora(3).imagen, self.pestana_cristal(3).imagen, self.pestana_linea(3).imagen];
+        let niveles = (0..4)
+            .map(|n| {
+                let p = match estilo {
+                    1 => self.pestana_cristal(n),
+                    2 => self.pestana_linea(n),
+                    _ => self.pestana_pildora(n),
+                };
+                // Lo que se ve escondida: el dibujo de reposo o el trozo izquierdo de la pestaña.
+                p.reposo.unwrap_or_else(|| {
+                    let ancho = (p.asomo.round() as u32).clamp(1, p.imagen.width().max(1));
+                    let mut q = Pixmap::new(ancho, p.imagen.height()).unwrap();
+                    q.draw_pixmap(0, 0, p.imagen.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    q
+                })
+            })
+            .collect();
+        let v = Vistas { estilos, niveles };
+        self.vistas_aj = Some((clave, v.clone()));
+        v
     }
 
     fn ir_a(&mut self, pos: usize) {
@@ -2562,6 +3382,13 @@ impl App {
     }
 }
 
+/// Vistas previas de la pantalla de ajustes.
+#[derive(Clone)]
+struct Vistas {
+    estilos: Vec<Pixmap>,
+    niveles: Vec<Pixmap>,
+}
+
 /// Mezcla `a` hacia `b` en proporción `k` (opaco).
 fn mezclar(a: Rgba, b: Rgba, k: f32) -> Rgba {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
@@ -2587,6 +3414,7 @@ fn texto_ayuda(z: Zona, lectura: bool, fijada: bool) -> Option<&'static str> {
         Zona::Nueva => "Nueva nota (Ctrl+N)",
         Zona::Esquema => "Ir a un título (Ctrl+Mayús+O)",
         Zona::Ajustes => "Ajustes (Ctrl+,)",
+        Zona::Resaltar => "Resaltar y anotar (Ctrl+R)",
         Zona::Lectura if lectura => "Volver a editar (Ctrl+E)",
         Zona::Lectura => "Modo lectura (Ctrl+E)",
         Zona::Fijar if fijada => "Dejar de fijar encima",

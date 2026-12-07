@@ -34,6 +34,13 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
   al pasar el ratón asoma y con un clic vuelve. Varias notas escondidas se apilan. En **Ajustes** (engranaje o
   Ctrl + ,) eliges el estilo de las etiquetas (píldora con la inicial, cristal teñido o línea que se abre en
   tarjeta) y cuánto se ven; cada nota puede tener su color (clic derecho en la etiqueta).
+- **Modo resaltar** (Ctrl + R, junto al candado): como marcar un libro. El texto no se edita; seleccionas y eliges
+  uno de cinco colores (o 1–5), y con **N** dejas una nota que se ve al pasar el ratón. La lista lateral pasa a ser
+  *Resaltados de esta nota*, con buscador (en el texto y en las notas) y filtro por color; un clic salta al
+  resaltado. Todo queda dentro del mismo .md, legible en cualquier otro programa:
+  `==razón de cambio==<!--folio verde: es el límite del cociente-->` (el comentario no se ve en GitHub ni en
+  Obsidian). Ctrl + Z deshace un resaltado o una nota.
+- **Ancho del texto** en Ajustes: cómodo para leer, amplio o toda la ventana (para pantalla completa).
 - **Fijar encima** de las demás ventanas y **modo lectura** (candado: no se puede editar por error; los enlaces se
   abren con un clic).
 - Si otro programa cambia el archivo, se actualiza al volver a la ventana.
@@ -48,6 +55,7 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
 | Ctrl + S | Guardar ya (igual se guarda solo) |
 | Ctrl + / | Formateado ↔ Markdown |
 | Ctrl + E | Modo lectura |
+| Ctrl + R | Modo resaltar (1–5 color, N nota, Supr quitar) |
 | Ctrl + H | Esconder en el borde |
 | Ctrl + L | Mostrar u ocultar la lista |
 | Ctrl + F | Buscar en la lista |

@@ -249,6 +249,12 @@ pub struct Preferencias {
     /// Estilo de la etiqueta: 0 píldora, 1 cristal, 2 línea que se abre.
     #[serde(default)]
     pub estilo: u8,
+    /// Tema: 0 como Windows, 1 claro, 2 oscuro.
+    #[serde(default)]
+    pub tema: u8,
+    /// Ancho del texto: 0 cómodo, 1 amplio, 2 toda la ventana.
+    #[serde(default)]
+    pub ancho: u8,
 }
 
 fn si() -> bool {
@@ -261,7 +267,7 @@ fn uno() -> f32 {
 
 impl Default for Preferencias {
     fn default() -> Self {
-        Preferencias { lateral: true, zoom: 1.0, asomo: 0, estilo: 0 }
+        Preferencias { lateral: true, zoom: 1.0, asomo: 0, estilo: 0, tema: 0, ancho: 0 }
     }
 }
 

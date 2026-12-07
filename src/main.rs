@@ -9,6 +9,7 @@ mod doc;
 mod editor;
 mod formula;
 mod html;
+mod resaltes;
 mod instalar;
 mod letras;
 mod nota;
