@@ -50,6 +50,43 @@ pub fn rect(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
     }
 }
 
+/// Sombra difusa de una forma redondeada: capas cada vez más grandes y transparentes (sin desenfoque real,
+/// que en un dibujo tan chico no se nota). `desp_y` la baja; `difusion` es cuánto se abre.
+pub fn sombra(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, desp_y: f32, difusion: f32, c: Rgba) {
+    let capas = (difusion / 1.5).ceil().clamp(4.0, 16.0) as usize;
+    let alfa = (c[3] as f32 / capas as f32).max(1.0);
+    for i in (0..capas).rev() {
+        let k = difusion * (i as f32 + 1.0) / capas as f32;
+        rect(p, x - k * 0.6, y + desp_y - k * 0.6, w + k * 1.2, h + k * 1.2, r + k * 0.6, [c[0], c[1], c[2], alfa.round() as u8]);
+    }
+}
+
+/// Forma redondeada con un degradado de arriba a abajo.
+pub fn degradado(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, arriba: Rgba, abajo: Rgba) {
+    degradado_con(p, x, y, w, h, r, &[(0.0, arriba), (1.0, abajo)], false, (y, y + h));
+}
+
+/// Forma redondeada con un degradado de varias paradas; `horizontal` lo hace ir de izquierda a derecha
+/// entre `tramo.0` y `tramo.1` (si no, de arriba a abajo).
+pub fn degradado_con(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, paradas: &[(f32, Rgba)], horizontal: bool, tramo: (f32, f32)) {
+    let color = |c: Rgba| tiny_skia::Color::from_rgba8(c[0], c[1], c[2], c[3]);
+    let (a, b) = if horizontal {
+        (tiny_skia::Point::from_xy(tramo.0, 0.0), tiny_skia::Point::from_xy(tramo.1, 0.0))
+    } else {
+        (tiny_skia::Point::from_xy(0.0, tramo.0), tiny_skia::Point::from_xy(0.0, tramo.1))
+    };
+    let stops = paradas.iter().map(|&(k, c)| tiny_skia::GradientStop::new(k, color(c))).collect();
+    let Some(sh) = tiny_skia::LinearGradient::new(a, b, stops, tiny_skia::SpreadMode::Pad, Transform::identity()) else {
+        return rect(p, x, y, w, h, r, paradas.last().map(|c| c.1).unwrap_or([0, 0, 0, 0]));
+    };
+    if let Some(path) = redondeado(x, y, w, h, r) {
+        let mut pt = Paint::default();
+        pt.shader = sh;
+        pt.anti_alias = true;
+        p.fill_path(&path, &pt, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
 pub fn borde(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, grosor: f32, c: Rgba) {
     let m = grosor / 2.0;
     if let Some(path) = redondeado(x + m, y + m, w - grosor, h - grosor, r) {

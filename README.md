@@ -32,7 +32,8 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
   cambiar el nombre, mostrar en el Explorador o mover a la papelera de reciclaje.
 - **Esconder en el borde** (separador): la ventana se guarda como una pestaña en el borde derecho de la pantalla;
   al pasar el ratón asoma y con un clic vuelve. Varias notas escondidas se apilan. En **Ajustes** (engranaje o
-  Ctrl + ,) eliges cuánto se ve: discreto, medio, amplio o la pestaña entera.
+  Ctrl + ,) eliges el estilo de las etiquetas (píldora con la inicial, cristal teñido o línea que se abre en
+  tarjeta) y cuánto se ven; cada nota puede tener su color (clic derecho en la etiqueta).
 - **Fijar encima** de las demás ventanas y **modo lectura** (candado: no se puede editar por error; los enlaces se
   abren con un clic).
 - Si otro programa cambia el archivo, se actualiza al volver a la ventana.

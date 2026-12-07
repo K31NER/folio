@@ -246,6 +246,9 @@ pub struct Preferencias {
     /// Cuánto asoma el separador en el borde: 0 discreto, 1 medio, 2 amplio, 3 completo.
     #[serde(default)]
     pub asomo: u8,
+    /// Estilo de la etiqueta: 0 píldora, 1 cristal, 2 línea que se abre.
+    #[serde(default)]
+    pub estilo: u8,
 }
 
 fn si() -> bool {
@@ -258,7 +261,7 @@ fn uno() -> f32 {
 
 impl Default for Preferencias {
     fn default() -> Self {
-        Preferencias { lateral: true, zoom: 1.0, asomo: 0 }
+        Preferencias { lateral: true, zoom: 1.0, asomo: 0, estilo: 0 }
     }
 }
 
@@ -266,6 +269,26 @@ pub fn preferencias() -> Preferencias {
     let mut p: Preferencias = leer("preferencias.json");
     p.zoom = p.zoom.clamp(0.7, 1.8);
     p
+}
+
+/// Color de la etiqueta del separador de cada nota (índice en `tema::COLORES_ETIQUETA`; 0 = el naranja de siempre).
+pub fn color_etiqueta(ruta: &Path) -> u8 {
+    let m: std::collections::HashMap<String, u8> = leer("colores.json");
+    m.get(&clave_color(ruta)).copied().unwrap_or(0)
+}
+
+pub fn guardar_color_etiqueta(ruta: &Path, color: u8) {
+    let mut m: std::collections::HashMap<String, u8> = leer("colores.json");
+    if color == 0 {
+        m.remove(&clave_color(ruta));
+    } else {
+        m.insert(clave_color(ruta), color);
+    }
+    escribir("colores.json", &m);
+}
+
+fn clave_color(ruta: &Path) -> String {
+    ruta.to_string_lossy().to_lowercase()
 }
 
 pub fn guardar_preferencias(p: Preferencias) {
@@ -309,7 +332,7 @@ pub fn listar(carpeta: &Path) -> Vec<Item> {
 }
 
 /// La primera línea con texto que no sea el título, sin los signos de Markdown.
-fn resumen(p: &Path) -> String {
+pub fn resumen(p: &Path) -> String {
     use std::io::Read as _;
     let mut buf = vec![0u8; 4096];
     let n = std::fs::File::open(p).and_then(|mut f| f.read(&mut buf)).unwrap_or(0);

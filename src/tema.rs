@@ -94,3 +94,15 @@ impl Tema {
 pub fn con_alfa(c: Rgba, a: u8) -> Rgba {
     [c[0], c[1], c[2], (c[3] as u32 * a as u32 / 255) as u8]
 }
+
+/// Colores para la etiqueta del separador. El primero es el acento de siempre.
+pub const COLORES_ETIQUETA: [(&str, [u8; 4]); 8] = [
+    ("Naranja", [0xFF, 0x6A, 0x2C, 255]),
+    ("Rojo", [0xEF, 0x44, 0x44, 255]),
+    ("Amarillo", [0xEA, 0xB3, 0x08, 255]),
+    ("Verde", [0x22, 0xC5, 0x5E, 255]),
+    ("Turquesa", [0x14, 0xB8, 0xA6, 255]),
+    ("Azul", [0x3B, 0x82, 0xF6, 255]),
+    ("Morado", [0xA8, 0x55, 0xF7, 255]),
+    ("Rosa", [0xEC, 0x48, 0x99, 255]),
+];

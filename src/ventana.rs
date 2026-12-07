@@ -35,6 +35,8 @@ const T_PARPADEO: usize = 2;
 const T_ANIM: usize = 3;
 const T_AYUDA: usize = 4;
 pub const WM_RESTAURAR: u32 = WM_APP + 2;
+/// La pestaña pide otro color (wParam = índice en `tema::COLORES_ETIQUETA`).
+pub const WM_COLOR_ETIQUETA: u32 = WM_APP + 3;
 /// Para las pruebas automáticas: una tecla con Ctrl/Mayús sin tocar el teclado real (wp = tecla,
 /// lp bit 0 = Ctrl, bit 1 = Mayús).
 const WM_PRUEBA_TECLA: u32 = WM_APP + 9;
@@ -103,7 +105,7 @@ enum Orden {
     Dialogo,
     Menu { tipo: Menu, opciones: Vec<(u32, String, bool)>, x: i32, y: i32 },
     Fijar(bool),
-    Esconder { imagen: Pixmap, alto: i32, asomo: u8 },
+    Esconder { pestana: separador::Pestana, color: u8 },
     Restaurar,
     Aviso(String),
     Titulo(String),
@@ -398,9 +400,9 @@ fn ejecutar(hwnd: HWND, o: Orden) {
             Orden::Fijar(b) => {
                 SetWindowPos(hwnd, if b { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-            Orden::Esconder { imagen, alto, asomo } => {
+            Orden::Esconder { pestana, color } => {
                 ShowWindow(hwnd, SW_HIDE);
-                let s = separador::crear(hwnd, &imagen, alto, asomo);
+                let s = separador::crear(hwnd, &pestana, color);
                 if s.is_null() {
                     con_app(|a| a.restaurar());
                     ShowWindow(hwnd, SW_SHOW);
@@ -554,6 +556,10 @@ unsafe extern "system" fn procedimiento(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         WM_RESTAURAR => {
             con_app(|a| a.restaurar());
+            Some(0)
+        }
+        WM_COLOR_ETIQUETA => {
+            con_app(|a| a.poner_color_etiqueta(wp as u8));
             Some(0)
         }
         WM_ACTIVATE => {
@@ -804,7 +810,11 @@ impl App {
             unsafe { GetWindowRect(self.hwnd, &mut rc) };
             nota::guardar_tamano(nota::Tamano { ancho: ((rc.right - rc.left) as f32 / self.e) as f64, alto: ((rc.bottom - rc.top) as f32 / self.e) as f64 });
         }
-        nota::guardar_preferencias(nota::Preferencias { lateral: self.lateral, zoom: self.zoom, asomo: nota::preferencias().asomo });
+        // Lo demás (asomo, estilo) se guarda al elegirlo y puede venir de otra ventana: no se pisa.
+        let mut prefs = nota::preferencias();
+        prefs.lateral = self.lateral;
+        prefs.zoom = self.zoom;
+        nota::guardar_preferencias(prefs);
         r
     }
 
@@ -1622,6 +1632,14 @@ impl App {
     fn elegido(&mut self, tipo: Menu, id: u32) {
         match tipo {
             Menu::Ajustes => {
+                if (300..308).contains(&id) {
+                    self.poner_color_etiqueta((id - 300) as u8);
+                }
+                if (400..=402).contains(&id) {
+                    let mut p = nota::preferencias();
+                    p.estilo = (id - 400) as u8;
+                    nota::guardar_preferencias(p);
+                }
                 if (200..=203).contains(&id) {
                     let mut p = nota::preferencias();
                     p.asomo = (id - 200) as u8;
@@ -2238,12 +2256,29 @@ impl App {
     }
 
     fn menu_ajustes(&mut self) {
-        let nombres = ["Discreto: una franja", "Medio: se ve el ícono", "Amplio: ícono y parte del nombre", "Completo: la pestaña entera"];
+        let nombres = ["Discreto: una franja", "Medio: se ve la inicial", "Amplio: y parte del nombre", "Completo: la etiqueta entera"];
         let actual = nota::preferencias().asomo.min(3) as usize;
-        let mut opciones = vec![(1, "Al esconder en el borde (Ctrl+H), la pestaña se ve:".to_string(), false)];
+        let estilo = nota::preferencias().estilo.min(2) as usize;
+        let mut opciones = vec![(1, "Estilo de las etiquetas al esconder (Ctrl+H):".to_string(), false)];
+        for (k, n) in ["Píldora: círculo con la inicial", "Cristal: teñida del color de la nota", "Línea que se abre en tarjeta"].iter().enumerate() {
+            let marca = if estilo == k { "✓  " } else { "      " };
+            opciones.push((400 + k as u32, format!("{marca}{n}"), true));
+        }
+        opciones.push((0, String::new(), false));
+        opciones.push((3, "Cuánto se ve sin el ratón encima:".to_string(), false));
         for (k, n) in nombres.iter().enumerate() {
             let marca = if actual == k { "✓  " } else { "      " };
-            opciones.push((200 + k as u32, format!("{marca}{n}"), true));
+            // La línea que se abre siempre es una rayita en reposo (o la tarjeta entera, si se elige completo).
+            opciones.push((200 + k as u32, format!("{marca}{n}"), !(estilo == 2 && (1..=2).contains(&k))));
+        }
+        if self.nota.is_some() {
+            let actual = self.color_etiqueta() as usize;
+            opciones.push((0, String::new(), false));
+            opciones.push((2, "Color de la etiqueta de esta nota:".to_string(), false));
+            for (k, (n, _)) in crate::tema::COLORES_ETIQUETA.iter().enumerate() {
+                let marca = if actual == k { "✓  " } else { "      " };
+                opciones.push((300 + k as u32, format!("{marca}{n}"), true));
+            }
         }
         let (x, y) = match self.zonas.iter().find(|(_, z)| *z == Zona::Ajustes) {
             Some((r, _)) => (r.x, r.y + r.h),
@@ -2295,7 +2330,7 @@ impl App {
         }
         self.guardar();
         self.oculta = true;
-        let (img, alto) = self.dibujar_pestana();
+        let pestana = self.dibujar_pestana();
         self.cajas.clear();
         self.claves.clear();
         self.recursos.clear();
@@ -2304,7 +2339,8 @@ impl App {
         self.le.aligerar();
         self.lienzo = Pixmap::new(1, 1).unwrap();
         self.redisponer = true;
-        self.pendientes.push(Orden::Esconder { imagen: img, alto, asomo: nota::preferencias().asomo });
+        let color = self.color_etiqueta();
+        self.pendientes.push(Orden::Esconder { pestana, color });
     }
 
     fn restaurar(&mut self) {
@@ -2322,29 +2358,214 @@ impl App {
         self.pendientes.push(Orden::Restaurar);
     }
 
-    /// La pestaña del separador (se dibuja una vez; el separador solo la desliza).
-    fn dibujar_pestana(&mut self) -> (Pixmap, i32) {
+    fn color_etiqueta(&self) -> u8 {
+        let k = self.nota.as_ref().map(|n| nota::color_etiqueta(&n.ruta)).unwrap_or(0);
+        if (k as usize) < crate::tema::COLORES_ETIQUETA.len() { k } else { 0 }
+    }
+
+    /// Guarda el color de la etiqueta de esta nota y, si está escondida, repinta la pestaña.
+    fn poner_color_etiqueta(&mut self, k: u8) {
+        let Some(ruta) = self.nota.as_ref().map(|n| n.ruta.clone()) else { return };
+        if k as usize >= crate::tema::COLORES_ETIQUETA.len() {
+            return;
+        }
+        nota::guardar_color_etiqueta(&ruta, k);
+        if self.oculta && !self.separador.is_null() {
+            let p = self.dibujar_pestana();
+            separador::cambiar_imagen(self.separador, &p, k);
+        }
+    }
+
+    /// La pestaña del separador en el estilo elegido en Ajustes (se dibuja una vez; el separador solo la
+    /// desliza). Los márgenes transparentes son para la sombra o el resplandor.
+    fn dibujar_pestana(&mut self) -> separador::Pestana {
+        let prefs = nota::preferencias();
+        let nivel = prefs.asomo.min(3) as usize;
+        match prefs.estilo {
+            1 => self.pestana_cristal(nivel),
+            2 => self.pestana_linea(nivel),
+            _ => self.pestana_pildora(nivel),
+        }
+    }
+
+    fn color_pestana(&self) -> Rgba {
+        match self.color_etiqueta() {
+            0 => self.tema.acento,
+            k => crate::tema::COLORES_ETIQUETA[k as usize].1,
+        }
+    }
+
+    /// «214 palabras · 15:06»
+    fn subtitulo_pestana(&self) -> String {
+        let fecha = self.nota.as_ref().and_then(|n| n.fecha).and_then(|f| f.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| fecha_corta(d.as_millis() as u64, &ahora_local()));
+        match fecha.filter(|f| !f.is_empty()) {
+            Some(f) => format!("{} palabras · {f}", self.palabras),
+            None => format!("{} palabras", self.palabras),
+        }
+    }
+
+    /// Nombre (negrita) y debajo el subtítulo, centrados en `cy`.
+    fn textos_pestana(&mut self, p: &mut Pixmap, x: f32, cy: f32, b: &cosmic_text::Buffer, bs: &cosmic_text::Buffer) {
+        let t = self.tema.clone();
+        let rec = Recorte::de(0.0, 0.0, p.width() as f32, p.height() as f32);
+        let (lh1, lh2) = (b.metrics().line_height, bs.metrics().line_height);
+        let y1 = (cy - (lh1 + lh2) / 2.0).round();
+        self.le.pintar(p, b, x, y1, t.texto, rec);
+        self.le.pintar(p, bs, x, y1 + lh1, t.tenue, rec);
+    }
+
+    /// Cuánto asoma según el nivel de Ajustes: discreto, medio, amplio (a medio camino) o completo.
+    fn asomo_nivel(discreto: f32, medio: f32, w: f32, nivel: usize) -> f32 {
+        [discreto, medio, (medio + (w - medio) / 2.0).round(), w][nivel]
+    }
+
+    /// Píldora que flota con sombra suave y un círculo del color de la nota con su inicial en blanco; al lado,
+    /// el nombre con las palabras y la fecha.
+    fn pestana_pildora(&mut self, nivel: usize) -> separador::Pestana {
         let e = self.e;
         let t = self.tema.clone();
-        let alto = (40.0 * e).round();
+        let color = self.color_pestana();
+        let (m_izq, m_arr, m_ab) = ((18.0 * e).round(), (10.0 * e).round(), (24.0 * e).round());
+        let alto = (50.0 * e).round();
+        let r = alto / 2.0;
+        let chip = (34.0 * e).round();
+        let x_chip = m_izq + (8.0 * e).round();
+        let x_txt = x_chip + chip + (11.0 * e).round();
+
         let nombre = self.titulo();
-        let b = self.le.etiqueta(&nombre, (13.0 * e).round(), 600, Fam::Sans, 200.0 * e);
-        let ancho_txt = letras::ancho(&b);
-        let w = (14.0 * e + 30.0 * e + ancho_txt + 18.0 * e).round();
-        let mut p = Pixmap::new(w as u32, alto as u32).unwrap();
-        let r = (10.0 * e).round();
-        // La franja naranja es la misma forma redondeada asomando por la izquierda: así sigue las esquinas
-        // (un rectángulo encima las tapaba y dejaba un borde cuadrado).
-        let franja = (4.0 * e).round();
-        pincel::rect(&mut p, 0.0, 0.0, w + r, alto, r, t.acento);
-        pincel::rect(&mut p, franja, 0.0, w + r, alto, r, t.superficie2);
-        pincel::borde(&mut p, franja, 0.0, w + r, alto, r, e.max(1.0), con_alfa(t.borde, 255));
-        let ic = self.le.etiqueta("\u{E70B}", (15.0 * e).round(), 400, Fam::Iconos, 0.0);
-        let rec = Recorte::de(0.0, 0.0, w, alto);
-        self.le.pintar(&mut p, &ic, 14.0 * e, ((alto - ic.metrics().line_height) / 2.0).round(), t.acento, rec);
-        self.le.pintar(&mut p, &b, 14.0 * e + 26.0 * e, ((alto - b.metrics().line_height) / 2.0).round(), t.texto, rec);
-        (p, alto as i32)
+        let b = self.le.etiqueta(&nombre, (13.0 * e).round(), 600, Fam::Sans, 220.0 * e);
+        let bs = self.le.etiqueta(&self.subtitulo_pestana(), (11.0 * e).round(), 400, Fam::Sans, 220.0 * e);
+        let w = (x_txt + letras::ancho(&b).max(letras::ancho(&bs)) + 22.0 * e).round();
+        let h = m_arr + alto + m_ab;
+        let mut p = Pixmap::new(w as u32, h as u32).unwrap();
+
+        // Sombras: una ancha y suave y otra corta y más marcada.
+        let (s1, s2, n) = if t.oscuro { (150, 95, [0, 0, 0]) } else { (46, 30, [20, 20, 30]) };
+        pincel::sombra(&mut p, m_izq, m_arr, w, alto, r, 9.0 * e, 20.0 * e, [n[0], n[1], n[2], s1]);
+        pincel::sombra(&mut p, m_izq, m_arr, w, alto, r, 2.0 * e, 5.0 * e, [n[0], n[1], n[2], s2]);
+        // Cuerpo: apenas más claro arriba, con un filo de luz (o un borde suave en tema claro).
+        let base = t.superficie2;
+        let (arriba, abajo) = if t.oscuro { (mezclar(base, [255, 255, 255, 255], 0.08), base) } else { ([255, 255, 255, 255], mezclar(base, [255, 255, 255, 255], 0.4)) };
+        pincel::degradado(&mut p, m_izq, m_arr, w + r, alto, r, arriba, abajo);
+        let filo = if t.oscuro { [255, 255, 255, 16] } else { con_alfa(t.borde, 200) };
+        pincel::borde(&mut p, m_izq, m_arr, w + r, alto, r, e.max(1.0), filo);
+        // Círculo con un resplandor de su color y la inicial en blanco.
+        let cy = m_arr + alto / 2.0;
+        pincel::sombra(&mut p, x_chip, cy - chip / 2.0, chip, chip, chip / 2.0, 3.0 * e, 8.0 * e, [color[0], color[1], color[2], 110]);
+        pincel::circulo(&mut p, x_chip + chip / 2.0, cy, chip / 2.0, color);
+        let inicial: String = nombre.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "#".into());
+        let bi = self.le.etiqueta(&inicial, (16.0 * e).round(), 700, Fam::Sans, 0.0);
+        let rec = Recorte::de(0.0, 0.0, w, h);
+        let iw = letras::ancho(&bi);
+        self.le.pintar(&mut p, &bi, (x_chip + (chip - iw) / 2.0).round(), (cy - bi.metrics().line_height / 2.0).round(), [255, 255, 255, 255], rec);
+        self.textos_pestana(&mut p, x_txt, cy, &b, &bs);
+
+        let asomo = Self::asomo_nivel(x_chip + 12.0 * e, x_chip + chip + 6.0 * e, w, nivel);
+        separador::Pestana { imagen: p, reposo: None, paso: (alto + 4.0 * e).round() as i32, asomo }
     }
+
+    /// Cristal tintado: el color de la nota tiñe la pestaña en degradado y la hace brillar, con un punto de luz.
+    fn pestana_cristal(&mut self, nivel: usize) -> separador::Pestana {
+        let e = self.e;
+        let t = self.tema.clone();
+        let color = self.color_pestana();
+        let (m_izq, m_arr, m_ab) = ((18.0 * e).round(), (12.0 * e).round(), (22.0 * e).round());
+        let alto = (46.0 * e).round();
+        let r = (14.0 * e).round();
+        let x_punto = m_izq + (16.0 * e).round();
+        let punto = (9.0 * e).round();
+        let x_txt = x_punto + punto + (12.0 * e).round();
+
+        let nombre = self.titulo();
+        let b = self.le.etiqueta(&nombre, (13.0 * e).round(), 600, Fam::Sans, 220.0 * e);
+        let bs = self.le.etiqueta(&self.subtitulo_pestana(), (11.0 * e).round(), 400, Fam::Sans, 220.0 * e);
+        let w = (x_txt + letras::ancho(&b).max(letras::ancho(&bs)) + 22.0 * e).round();
+        let h = m_arr + alto + m_ab;
+        let mut p = Pixmap::new(w as u32, h as u32).unwrap();
+
+        // Resplandor del color de la nota y una sombra corta para que no se pierda en fondos claros.
+        pincel::sombra(&mut p, m_izq, m_arr, w, alto, r, 8.0 * e, 22.0 * e, [color[0], color[1], color[2], if t.oscuro { 70 } else { 55 }]);
+        pincel::sombra(&mut p, m_izq, m_arr, w, alto, r, 1.0 * e, 3.0 * e, [0, 0, 0, if t.oscuro { 60 } else { 18 }]);
+        let base = t.superficie2;
+        let paradas = [(0.0, mezclar(base, color, 0.30)), (0.55, mezclar(base, color, 0.08)), (1.0, base)];
+        pincel::degradado_con(&mut p, m_izq, m_arr, w + r, alto, r, &paradas, true, (m_izq, w));
+        pincel::borde(&mut p, m_izq, m_arr, w + r, alto, r, e.max(1.0), con_alfa(color, 115));
+        // Punto de luz con su aro.
+        let cy = m_arr + alto / 2.0;
+        let cx = x_punto + punto / 2.0;
+        pincel::sombra(&mut p, cx - punto / 2.0, cy - punto / 2.0, punto, punto, punto / 2.0, 0.0, 10.0 * e, [color[0], color[1], color[2], 120]);
+        pincel::circulo(&mut p, cx, cy, punto / 2.0 + 4.0 * e, con_alfa(color, 64));
+        pincel::circulo(&mut p, cx, cy, punto / 2.0, color);
+        self.textos_pestana(&mut p, x_txt, cy, &b, &bs);
+
+        let asomo = Self::asomo_nivel(m_izq + 8.0 * e, x_punto + punto + 8.0 * e, w, nivel);
+        separador::Pestana { imagen: p, reposo: None, paso: (alto + 4.0 * e).round() as i32, asomo }
+    }
+
+    /// Línea que se abre: en reposo es una rayita brillante del color de la nota; al pasar el ratón sale una
+    /// tarjeta con el nombre, la primera línea de la nota y las palabras.
+    fn pestana_linea(&mut self, nivel: usize) -> separador::Pestana {
+        let e = self.e;
+        let t = self.tema.clone();
+        let color = self.color_pestana();
+        let (m_izq, m_arr, m_ab) = ((18.0 * e).round(), (10.0 * e).round(), (24.0 * e).round());
+        let alto = (74.0 * e).round();
+        let r = (14.0 * e).round();
+        let x_txt = m_izq + (16.0 * e).round();
+
+        let nombre = self.titulo();
+        let adelanto = self.nota.as_ref().map(|n| nota::resumen(&n.ruta)).unwrap_or_default();
+        let b = self.le.etiqueta(&nombre, (13.0 * e).round(), 600, Fam::Sans, 230.0 * e);
+        let ic = self.le.etiqueta("\u{E70B}", (13.0 * e).round(), 400, Fam::Iconos, 0.0);
+        let x_nombre = x_txt + letras::ancho(&ic) + 8.0 * e;
+        let ancho = (letras::ancho(&b) + x_nombre - x_txt).max(214.0 * e);
+        let ba = self.le.etiqueta(&adelanto, (12.0 * e).round(), 400, Fam::Sans, ancho);
+        let bs = self.le.etiqueta(&self.subtitulo_pestana(), (11.0 * e).round(), 400, Fam::Sans, ancho);
+        let w = (x_txt + ancho + 20.0 * e).round();
+        let h = m_arr + alto + m_ab;
+        let mut p = Pixmap::new(w as u32, h as u32).unwrap();
+
+        let (s1, s2, n) = if t.oscuro { (150, 95, [0, 0, 0]) } else { (46, 30, [20, 20, 30]) };
+        pincel::sombra(&mut p, m_izq, m_arr, w, alto, r, 9.0 * e, 20.0 * e, [n[0], n[1], n[2], s1]);
+        pincel::sombra(&mut p, m_izq, m_arr, w, alto, r, 2.0 * e, 5.0 * e, [n[0], n[1], n[2], s2]);
+        // Tarjeta con un filo de color a la izquierda que sigue la curva.
+        pincel::rect(&mut p, m_izq, m_arr, w + r, alto, r, color);
+        pincel::rect(&mut p, m_izq + (3.0 * e).round(), m_arr, w + r, alto, r, t.superficie2);
+        if !t.oscuro {
+            pincel::borde(&mut p, m_izq + (3.0 * e).round(), m_arr, w + r, alto, r, e.max(1.0), con_alfa(t.borde, 200));
+        }
+        let rec = Recorte::de(0.0, 0.0, w, h);
+        let (lh1, lh2, lh3) = (b.metrics().line_height, ba.metrics().line_height, bs.metrics().line_height);
+        let total = lh1 + (if adelanto.is_empty() { 0.0 } else { lh2 + 2.0 * e }) + lh3;
+        let mut y = (m_arr + (alto - total) / 2.0).round();
+        self.le.pintar(&mut p, &ic, x_txt, y + ((lh1 - ic.metrics().line_height) / 2.0).round(), color, rec);
+        self.le.pintar(&mut p, &b, x_nombre, y, t.texto, rec);
+        y += lh1;
+        if !adelanto.is_empty() {
+            self.le.pintar(&mut p, &ba, x_txt, y + 2.0 * e, t.suave, rec);
+            y += lh2 + 2.0 * e;
+        }
+        self.le.pintar(&mut p, &bs, x_txt, y, t.tenue, rec);
+
+        // En reposo: la rayita con su resplandor (mismo alto de imagen, para que no salte de lugar).
+        let completo = nivel == 3;
+        let reposo = (!completo).then(|| {
+            let (raya, alto_raya, halo) = ((6.0 * e).round(), (54.0 * e).round(), (14.0 * e).round());
+            let mut q = Pixmap::new((halo + raya) as u32, h as u32).unwrap();
+            let y0 = (m_arr + (alto - alto_raya) / 2.0).round();
+            pincel::sombra(&mut q, halo, y0, raya * 2.0, alto_raya, raya, 0.0, 12.0 * e, [color[0], color[1], color[2], 150]);
+            pincel::rect(&mut q, halo, y0, raya * 2.0, alto_raya, raya, color);
+            q
+        });
+        let asomo = if completo { w } else { m_izq + (3.0 * e).round() };
+        separador::Pestana { imagen: p, reposo, paso: ((54.0 + 14.0) * e).round() as i32, asomo }
+    }
+}
+
+/// Mezcla `a` hacia `b` en proporción `k` (opaco).
+fn mezclar(a: Rgba, b: Rgba, k: f32) -> Rgba {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 
 fn posicionar_ime(hwnd: HWND, x: i32, y: i32) {
