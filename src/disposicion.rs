@@ -6,6 +6,7 @@
 
 use crate::doc::{self, Bloque, Marca, Tipo};
 use crate::formula::{Formula, Formulas};
+use crate::html::{self, Alinear, Item};
 use crate::letras::{self, Fam, Letras, Recorte, Rgba};
 use crate::pincel;
 use crate::taller::{self, Estado, Pedido, Recurso};
@@ -287,7 +288,7 @@ impl Ctx<'_> {
                 for p in doc::en_linea(&it.texto) {
                     let s0 = it.original(p.rango.start) - ini;
                     let s1 = (it.original_fin(p.rango.end) - ini).max(s0);
-                    if p.texto.as_deref() == Some("\n") {
+                    if matches!(p.texto.as_deref(), Some("\n") | Some("")) {
                         continue;
                     }
                     tramos.push((s0..s1, self.attrs(b, p.estilo, false), p.estilo));
@@ -379,7 +380,26 @@ pub fn clave_caja(texto: &str, bl: &Bloque, crudo: bool, ctx: &Ctx) -> u64 {
         }),
         _ => None,
     };
-    taller::clave((&texto[bl.rango.clone()], &bl.tipo, crudo, ctx.ancho.to_bits(), ctx.m.tam.to_bits(), ctx.tema.oscuro, recurso))
+    let imagenes_html = if bl.tipo == Tipo::Html && !crudo {
+        let mut v = Vec::new();
+        for it in html::items(&texto[bl.rango.clone()]) {
+            if let Item::Imagenes { imgs, .. } = it {
+                for i in imgs {
+                    if let Some(p) = ruta_imagen(ctx.carpeta, &i.src) {
+                        v.push(match ctx.recursos.get(&taller::clave(p)).map(|r| &r.estado) {
+                            Some(Estado::Listo { w, h }) => (2u8, *w, *h),
+                            Some(Estado::Error(_)) => (3, 0, 0),
+                            _ => (1, 0, 0),
+                        });
+                    }
+                }
+            }
+        }
+        taller::clave(v)
+    } else {
+        0
+    };
+    taller::clave((&texto[bl.rango.clone()], &bl.tipo, crudo, ctx.ancho.to_bits(), ctx.m.tam.to_bits(), ctx.tema.oscuro, recurso, imagenes_html))
 }
 
 fn ruta_imagen(carpeta: &Path, ruta: &str) -> Option<std::path::PathBuf> {
@@ -415,6 +435,134 @@ fn clave_recurso(texto: &str, bl: &Bloque, ctx: &Ctx) -> Option<u64> {
     }
 }
 
+fn base_titulo(base: Base, n: u8) -> Base {
+    let (k, peso) = match n {
+        1 => (1.75, 700),
+        2 => (1.42, 650),
+        3 => (1.2, 600),
+        4 => (1.07, 600),
+        _ => (1.0, 600),
+    };
+    let tam = (base.tam * k).round();
+    Base { tam, lh: (tam * 1.3).round(), peso, ..base }
+}
+
+/// Un bloque HTML dibujado: párrafos y títulos (con su alineación), filas de imágenes y reglas.
+fn html_formateado(ctx: &mut Ctx, texto: &str, bl: &Bloque, caja: &mut Caja) {
+    let m = ctx.m;
+    let e = m.e;
+    let ancho = ctx.ancho;
+    let t = ctx.tema.clone();
+    let largo = bl.rango.len();
+    let items = html::items(&texto[bl.rango.clone()]);
+    let n = items.len();
+    let mut y = 0.0;
+    let alinear = |a: Alinear| match a {
+        Alinear::Centro => Some(Align::Center),
+        Alinear::Derecha => Some(Align::Right),
+        Alinear::Izquierda => None,
+    };
+    for (k, it) in items.into_iter().enumerate() {
+        match it {
+            Item::Texto { nivel, alinear: al, piezas } => {
+                let b = if nivel > 0 { base_titulo(ctx.base(), nivel) } else { ctx.base() };
+                let mut r = Rico::default();
+                for (s, estilo, enlace) in &piezas {
+                    // El título ya es grueso: la negrita de <hN> no lo vuelve más.
+                    let estilo = if nivel > 0 { estilo & !doc::NEGRITA } else { *estilo };
+                    let d = r.poner(s, ctx.attrs(b, estilo, false));
+                    for (bit, deco) in [(doc::CODIGO, Deco::Codigo), (doc::TACHADO, Deco::Tachado), (doc::RESALTADO, Deco::Resaltado)] {
+                        if estilo & bit != 0 {
+                            r.decos.push((d.clone(), deco));
+                        }
+                    }
+                    if let Some(u) = enlace.as_ref().filter(|u| !u.is_empty()) {
+                        r.enlaces.push((d, u.clone()));
+                    }
+                }
+                // Todo el texto apunta al bloque: con un clic se entra a editar el HTML.
+                r.mapa.push(Tramo { d: 0, s: 0, dl: r.disp.len(), sl: largo });
+                if nivel > 0 && nivel <= 2 && k > 0 {
+                    y += (b.tam * 0.3).round();
+                }
+                let p = ctx.puesto(r, b, 0.0, y, ancho, alinear(al), true);
+                y += p.alto;
+                caja.textos.push(p);
+            }
+            Item::Imagenes { alinear: al, imgs } => {
+                enum Cosa {
+                    Img(u64, f32, f32),
+                    Hueco(f32, f32),
+                    Texto(Rc<Buffer>, f32, f32),
+                }
+                let mut cosas = Vec::new();
+                for img in &imgs {
+                    let aviso = |ctx: &mut Ctx, s: &str| {
+                        let et = ctx.letras.etiqueta(s, (12.5 * e).round(), 400, Fam::Sans, ancho);
+                        let (w, h) = (letras::ancho(&et), et.metrics().line_height);
+                        Cosa::Texto(et, w, h)
+                    };
+                    let Some(camino) = ruta_imagen(ctx.carpeta, &img.src) else {
+                        let alt = if img.alt.is_empty() { "imagen de internet".to_string() } else { img.alt.clone() };
+                        cosas.push(aviso(ctx, &format!("[{alt}]")));
+                        continue;
+                    };
+                    let clave = taller::clave(&camino);
+                    let max = (ancho.max(400.0) as u32).min(2400);
+                    let (estado, w0, h0, _) = ctx.recurso(clave, || Pedido::Imagen { clave, ruta: camino, max });
+                    let prop = if w0 > 0 { h0 as f32 / w0 as f32 } else { 1.0 };
+                    let (dw, dh) = match (img.ancho, img.alto) {
+                        (Some(w), Some(h)) => (w * e, h * e),
+                        (Some(w), None) => (w * e, w * e * prop),
+                        (None, Some(h)) => (h * e / prop.max(0.01), h * e),
+                        (None, None) => (w0 as f32 * e, h0 as f32 * e),
+                    };
+                    cosas.push(match estado {
+                        2 => Cosa::Img(clave, dw, dh),
+                        3 => aviso(ctx, &format!("[{}]", if img.alt.is_empty() { "imagen no encontrada" } else { &img.alt })),
+                        _ => Cosa::Hueco(img.ancho.map(|w| w * e).unwrap_or(48.0 * e), img.alto.map(|h| h * e).unwrap_or(48.0 * e)),
+                    });
+                }
+                let hueco = (6.0 * e).round();
+                let medidas = |c: &Cosa| match c {
+                    Cosa::Img(_, w, h) | Cosa::Hueco(w, h) | Cosa::Texto(_, w, h) => (*w, *h),
+                };
+                let total: f32 = cosas.iter().map(|c| medidas(c).0).sum::<f32>() + hueco * cosas.len().saturating_sub(1) as f32;
+                // Si no caben, todas se achican igual.
+                let k_esc = if total > ancho { (ancho - hueco * cosas.len().saturating_sub(1) as f32).max(1.0) / (total - hueco * cosas.len().saturating_sub(1) as f32).max(1.0) } else { 1.0 };
+                let fila_h = cosas.iter().map(|c| medidas(c).1 * k_esc).fold(0.0, f32::max);
+                let usado = total.min(ancho);
+                let mut x = match al {
+                    Alinear::Centro => ((ancho - usado) / 2.0).round(),
+                    Alinear::Derecha => (ancho - usado).round(),
+                    Alinear::Izquierda => 0.0,
+                };
+                for c in cosas {
+                    let (w, h) = medidas(&c);
+                    let (w, h) = (w * k_esc, h * k_esc);
+                    let yy = y + ((fila_h - h) / 2.0).round();
+                    match c {
+                        Cosa::Img(clave, ..) => caja.adornos.push(Adorno::Grafico { clave, x, y: yy, w, h, r: 0.0 }),
+                        Cosa::Hueco(..) => caja.adornos.push(Adorno::Rect { x, y: yy, w, h, r: (6.0 * e).round(), color: t.superficie }),
+                        Cosa::Texto(buf, ..) => caja.adornos.push(Adorno::Etiqueta { buf, x, y: yy, color: t.tenue }),
+                    }
+                    x += w + hueco;
+                }
+                y += fila_h;
+            }
+            Item::Regla => {
+                y += (m.lh * 0.5).round();
+                caja.adornos.push(Adorno::Rect { x: 0.0, y, w: ancho, h: e.round().max(1.0), r: 0.0, color: t.borde });
+                y += (m.lh * 0.5).round();
+            }
+        }
+        if k + 1 < n {
+            y += (m.lh * 0.45).round();
+        }
+    }
+    caja.alto = y.max((m.lh * 0.6).round());
+}
+
 pub fn disponer(ctx: &mut Ctx, texto: &str, bloques: &[Bloque], i: usize, crudo: bool) -> Caja {
     let bl = &bloques[i];
     let m = ctx.m;
@@ -427,6 +575,7 @@ pub fn disponer(ctx: &mut Ctx, texto: &str, bloques: &[Bloque], i: usize, crudo:
         Tipo::Vacio => {
             caja.alto = (m.lh * 0.7).round();
         }
+        Tipo::Html if !crudo => html_formateado(ctx, texto, bl, &mut caja),
         Tipo::Parrafo | Tipo::Html => {
             let mut b = base;
             if bl.tipo == Tipo::Html {
@@ -438,15 +587,8 @@ pub fn disponer(ctx: &mut Ctx, texto: &str, bloques: &[Bloque], i: usize, crudo:
             caja.textos.push(p);
         }
         Tipo::Titulo(n) => {
-            let (k, peso) = match n {
-                1 => (1.75, 700),
-                2 => (1.42, 650),
-                3 => (1.2, 600),
-                4 => (1.07, 600),
-                _ => (1.0, 600),
-            };
-            let tam = (m.tam * k).round();
-            let b = Base { tam, lh: (tam * 1.3).round(), peso, ..base };
+            let b = base_titulo(base, *n);
+            let tam = b.tam;
             let arriba = (tam * if *n <= 2 { 0.55 } else { 0.35 }).round();
             let r = if crudo { ctx.crudo(texto, bl, b) } else { ctx.formateado(texto, bl, b) };
             let p = ctx.puesto(r, b, 0.0, arriba, ancho, None, true);

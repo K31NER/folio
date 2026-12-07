@@ -47,6 +47,7 @@ enum Zona {
     Item(usize),
     Titulo,
     Esquema,
+    Ajustes,
     Lectura,
     Fijar,
     Separar,
@@ -89,6 +90,7 @@ enum Arrastre {
 #[derive(Clone)]
 enum Menu {
     Esquema,
+    Ajustes,
     Nota(PathBuf),
     Editor,
 }
@@ -101,7 +103,7 @@ enum Orden {
     Dialogo,
     Menu { tipo: Menu, opciones: Vec<(u32, String, bool)>, x: i32, y: i32 },
     Fijar(bool),
-    Esconder { imagen: Pixmap, alto: i32 },
+    Esconder { imagen: Pixmap, alto: i32, asomo: u8 },
     Restaurar,
     Aviso(String),
     Titulo(String),
@@ -197,7 +199,7 @@ pub fn correr(ruta: Option<PathBuf>) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instancia = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
-        let clase = ancho("ApunteVentana");
+        let clase = ancho("FolioVentana");
         let mut icono = LoadIconW(instancia, 1 as _);
         if icono.is_null() {
             icono = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
@@ -218,7 +220,7 @@ pub fn correr(ruta: Option<PathBuf>) {
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             clase.as_ptr(),
-            ancho("Apunte").as_ptr(),
+            ancho("Folio").as_ptr(),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -396,9 +398,9 @@ fn ejecutar(hwnd: HWND, o: Orden) {
             Orden::Fijar(b) => {
                 SetWindowPos(hwnd, if b { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-            Orden::Esconder { imagen, alto } => {
+            Orden::Esconder { imagen, alto, asomo } => {
                 ShowWindow(hwnd, SW_HIDE);
-                let s = separador::crear(hwnd, &imagen, alto);
+                let s = separador::crear(hwnd, &imagen, alto, asomo);
                 if s.is_null() {
                     con_app(|a| a.restaurar());
                     ShowWindow(hwnd, SW_SHOW);
@@ -411,7 +413,7 @@ fn ejecutar(hwnd: HWND, o: Orden) {
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
             }
-            Orden::Aviso(t) => sistema::aviso(hwnd, "Apunte", &t),
+            Orden::Aviso(t) => sistema::aviso(hwnd, "Folio", &t),
             Orden::Abrir(u) => sistema::abrir(&u),
             Orden::MostrarEnCarpeta(r) => sistema::mostrar_en_carpeta(&r),
             Orden::Papelera(r) => {
@@ -583,10 +585,10 @@ unsafe extern "system" fn procedimiento(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 return 0;
             }
             match con_app(|a| a.al_cerrar()) {
-                Some(Err(m)) => sistema::aviso(hwnd, "Apunte", &m),
+                Some(Err(m)) => sistema::aviso(hwnd, "Folio", &m),
                 r => {
                     if let Some(Ok(Some(m))) = r {
-                        sistema::aviso(hwnd, "Apunte", &m);
+                        sistema::aviso(hwnd, "Folio", &m);
                     }
                     unsafe { DestroyWindow(hwnd) };
                 }
@@ -678,7 +680,7 @@ impl App {
     // ───────────── Notas ─────────────
 
     fn titulo(&self) -> String {
-        self.nota.as_ref().map(|n| n.ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "Apunte".into())
+        self.nota.as_ref().map(|n| n.ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "Folio".into())
     }
 
     fn refrescar_lista(&mut self) {
@@ -748,7 +750,7 @@ impl App {
                 self.recursos.clear();
                 self.redisponer = true;
                 self.refrescar_lista();
-                self.pendientes.push(Orden::Titulo(format!("{} — Apunte", self.titulo())));
+                self.pendientes.push(Orden::Titulo(format!("{} — Folio", self.titulo())));
             }
             Err(e) => self.pendientes.push(Orden::Aviso(format!("No se pudo abrir «{}»: {e}", ruta.display()))),
         }
@@ -802,7 +804,7 @@ impl App {
             unsafe { GetWindowRect(self.hwnd, &mut rc) };
             nota::guardar_tamano(nota::Tamano { ancho: ((rc.right - rc.left) as f32 / self.e) as f64, alto: ((rc.bottom - rc.top) as f32 / self.e) as f64 });
         }
-        nota::guardar_preferencias(nota::Preferencias { lateral: self.lateral, zoom: self.zoom });
+        nota::guardar_preferencias(nota::Preferencias { lateral: self.lateral, zoom: self.zoom, asomo: nota::preferencias().asomo });
         r
     }
 
@@ -844,7 +846,7 @@ impl App {
                         nota::recordar(&n.ruta);
                     }
                     self.refrescar_lista();
-                    self.pendientes.push(Orden::Titulo(format!("{} — Apunte", self.titulo())));
+                    self.pendientes.push(Orden::Titulo(format!("{} — Folio", self.titulo())));
                 }
                 Some(Err(e)) => self.pendientes.push(Orden::Aviso(e)),
                 None => {}
@@ -1093,6 +1095,7 @@ impl App {
         let paso = (34.0 * e).round();
         let yb = ((bh - paso) / 2.0).round();
         let herramientas = [
+            (Zona::Ajustes, '\u{E713}', false),
             (Zona::Abrir, '\u{E838}', false),
             (Zona::Separar, '\u{EDE1}', false),
             (Zona::Fijar, if self.fijada { '\u{E841}' } else { '\u{E718}' }, self.fijada),
@@ -1100,7 +1103,7 @@ impl App {
             (Zona::Esquema, '\u{E8FD}', false),
         ];
         for (z, glifo, encendido) in herramientas {
-            if self.nota.is_none() && z != Zona::Abrir {
+            if self.nota.is_none() && !matches!(z, Zona::Abrir | Zona::Ajustes) {
                 continue;
             }
             x_der -= paso;
@@ -1551,6 +1554,7 @@ impl App {
             Zona::Nueva | Zona::VaciaNueva => self.nueva_nota(),
             Zona::Abrir | Zona::VaciaAbrir => self.pendientes.push(Orden::Dialogo),
             Zona::Esquema => self.menu_esquema(),
+            Zona::Ajustes => self.menu_ajustes(),
             Zona::Lectura => self.alternar_lectura(),
             Zona::Fijar => {
                 self.fijada = !self.fijada;
@@ -1608,7 +1612,7 @@ impl App {
             if let Some(sig) = self.items.first().map(|i| PathBuf::from(&i.ruta)) {
                 self.abrir_nota(&sig);
             }
-            self.pendientes.push(Orden::Titulo(format!("{} — Apunte", self.titulo())));
+            self.pendientes.push(Orden::Titulo(format!("{} — Folio", self.titulo())));
         } else {
             self.refrescar_lista();
         }
@@ -1617,6 +1621,13 @@ impl App {
 
     fn elegido(&mut self, tipo: Menu, id: u32) {
         match tipo {
+            Menu::Ajustes => {
+                if (200..=203).contains(&id) {
+                    let mut p = nota::preferencias();
+                    p.asomo = (id - 200) as u8;
+                    nota::guardar_preferencias(p);
+                }
+            }
             Menu::Esquema => {
                 let titulos = self.titulos();
                 if let Some((_, _, pos)) = titulos.get(id as usize - 100) {
@@ -1745,6 +1756,10 @@ impl App {
         }
         if ctrl && shift && vk == 0x4F {
             self.menu_esquema();
+            return true;
+        }
+        if ctrl && vk == 0xBC {
+            self.menu_ajustes();
             return true;
         }
         // Ctrl+/ (en teclado español la barra es Mayús+7).
@@ -2222,6 +2237,23 @@ impl App {
         self.pendientes.push(Orden::Menu { tipo: Menu::Esquema, opciones, x: pt.x, y: pt.y });
     }
 
+    fn menu_ajustes(&mut self) {
+        let nombres = ["Discreto: una franja", "Medio: se ve el ícono", "Amplio: ícono y parte del nombre", "Completo: la pestaña entera"];
+        let actual = nota::preferencias().asomo.min(3) as usize;
+        let mut opciones = vec![(1, "Al esconder en el borde (Ctrl+H), la pestaña se ve:".to_string(), false)];
+        for (k, n) in nombres.iter().enumerate() {
+            let marca = if actual == k { "✓  " } else { "      " };
+            opciones.push((200 + k as u32, format!("{marca}{n}"), true));
+        }
+        let (x, y) = match self.zonas.iter().find(|(_, z)| *z == Zona::Ajustes) {
+            Some((r, _)) => (r.x, r.y + r.h),
+            None => (self.w as f32 / 2.0, BARRA * self.e),
+        };
+        let mut pt = POINT { x: x as i32, y: y as i32 };
+        unsafe { ClientToScreen(self.hwnd, &mut pt) };
+        self.pendientes.push(Orden::Menu { tipo: Menu::Ajustes, opciones, x: pt.x, y: pt.y });
+    }
+
     fn ir_a(&mut self, pos: usize) {
         self.asegurar_disposicion();
         if let Some(c) = self.caja_de(pos) {
@@ -2272,7 +2304,7 @@ impl App {
         self.le.aligerar();
         self.lienzo = Pixmap::new(1, 1).unwrap();
         self.redisponer = true;
-        self.pendientes.push(Orden::Esconder { imagen: img, alto });
+        self.pendientes.push(Orden::Esconder { imagen: img, alto, asomo: nota::preferencias().asomo });
     }
 
     fn restaurar(&mut self) {
@@ -2301,9 +2333,12 @@ impl App {
         let w = (14.0 * e + 30.0 * e + ancho_txt + 18.0 * e).round();
         let mut p = Pixmap::new(w as u32, alto as u32).unwrap();
         let r = (10.0 * e).round();
-        pincel::rect(&mut p, 0.0, 0.0, w + r, alto, r, t.superficie2);
-        pincel::rect(&mut p, 0.0, 0.0, (5.0 * e).round(), alto, 0.0, t.acento);
-        pincel::borde(&mut p, 0.0, 0.0, w + r, alto, r, e.max(1.0), con_alfa(t.borde, 255));
+        // La franja naranja es la misma forma redondeada asomando por la izquierda: así sigue las esquinas
+        // (un rectángulo encima las tapaba y dejaba un borde cuadrado).
+        let franja = (4.0 * e).round();
+        pincel::rect(&mut p, 0.0, 0.0, w + r, alto, r, t.acento);
+        pincel::rect(&mut p, franja, 0.0, w + r, alto, r, t.superficie2);
+        pincel::borde(&mut p, franja, 0.0, w + r, alto, r, e.max(1.0), con_alfa(t.borde, 255));
         let ic = self.le.etiqueta("\u{E70B}", (15.0 * e).round(), 400, Fam::Iconos, 0.0);
         let rec = Recorte::de(0.0, 0.0, w, alto);
         self.le.pintar(&mut p, &ic, 14.0 * e, ((alto - ic.metrics().line_height) / 2.0).round(), t.acento, rec);
@@ -2330,6 +2365,7 @@ fn texto_ayuda(z: Zona, lectura: bool, fijada: bool) -> Option<&'static str> {
         Zona::Lateral => "Lista de notas (Ctrl+L)",
         Zona::Nueva => "Nueva nota (Ctrl+N)",
         Zona::Esquema => "Ir a un título (Ctrl+Mayús+O)",
+        Zona::Ajustes => "Ajustes (Ctrl+,)",
         Zona::Lectura if lectura => "Volver a editar (Ctrl+E)",
         Zona::Lectura => "Modo lectura (Ctrl+E)",
         Zona::Fijar if fijada => "Dejar de fijar encima",

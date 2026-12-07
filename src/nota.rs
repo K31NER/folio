@@ -153,7 +153,7 @@ impl Nota {
             }
         }
         let mut temporal = self.ruta.clone().into_os_string();
-        temporal.push(".apunte-tmp");
+        temporal.push(".folio-tmp");
         let temporal = PathBuf::from(temporal);
         let escrito = (|| {
             use std::io::Write as _;
@@ -181,10 +181,14 @@ impl Nota {
     }
 }
 
-/// %APPDATA%\Apunte (recientes, ventana).
+/// %APPDATA%\Folio (recientes, ventana, preferencias). La primera vez se trae la de cuando se llamaba «Apunte».
 pub fn carpeta_datos() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let c = base.join("Apunte");
+    let c = base.join("Folio");
+    let viejo = base.join("Apunte");
+    if !c.exists() && viejo.is_dir() {
+        let _ = std::fs::rename(&viejo, &c);
+    }
     let _ = std::fs::create_dir_all(&c);
     c
 }
@@ -239,6 +243,9 @@ pub struct Preferencias {
     pub lateral: bool,
     #[serde(default = "uno")]
     pub zoom: f32,
+    /// Cuánto asoma el separador en el borde: 0 discreto, 1 medio, 2 amplio, 3 completo.
+    #[serde(default)]
+    pub asomo: u8,
 }
 
 fn si() -> bool {
@@ -251,7 +258,7 @@ fn uno() -> f32 {
 
 impl Default for Preferencias {
     fn default() -> Self {
-        Preferencias { lateral: true, zoom: 1.0 }
+        Preferencias { lateral: true, zoom: 1.0, asomo: 0 }
     }
 }
 
@@ -316,7 +323,22 @@ fn resumen(p: &Path) -> String {
         if en_codigo || linea.is_empty() || linea.starts_with('#') || linea.starts_with("---") || linea.starts_with("![") || linea.starts_with('|') || linea.starts_with("$$") {
             continue;
         }
-        let limpio: String = linea
+        // Sin etiquetas HTML (<p align="center">…): si no queda texto, la línea no sirve de adelanto.
+        let mut sin_html = String::new();
+        let mut dentro = false;
+        for c in linea.chars() {
+            match c {
+                '<' => dentro = true,
+                '>' if dentro => dentro = false,
+                _ if !dentro => sin_html.push(c),
+                _ => {}
+            }
+        }
+        let sin_html = crate::html::entidades(sin_html.trim());
+        if sin_html.is_empty() {
+            continue;
+        }
+        let limpio: String = sin_html
             .trim_start_matches(['-', '*', '+', '>', ' '])
             .trim_start_matches("[ ] ")
             .trim_start_matches("[x] ")
@@ -386,7 +408,7 @@ mod pruebas {
 
     #[test]
     fn respeta_ansi_y_utf16() {
-        let dir = std::env::temp_dir().join(format!("apunte-cod-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-cod-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ansi = dir.join("ansi.md");
         std::fs::write(&ansi, b"canci\xf3n \x80 \x81\r\n").unwrap();
@@ -408,7 +430,7 @@ mod pruebas {
 
     #[test]
     fn guarda_aparte_el_cambio_externo() {
-        let dir = std::env::temp_dir().join(format!("apunte-conf-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-conf-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let r = dir.join("c.md");
         std::fs::write(&r, "uno").unwrap();
@@ -424,7 +446,7 @@ mod pruebas {
 
     #[test]
     fn respeta_crlf_y_bom() {
-        let dir = std::env::temp_dir().join(format!("apunte-prueba-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-prueba-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ruta = dir.join("a.md");
         std::fs::write(&ruta, "\u{feff}# Hola\r\n\r\nlinea\r\n").unwrap();
@@ -432,7 +454,7 @@ mod pruebas {
         assert_eq!(texto, "# Hola\n\nlinea\n");
         n.guardar("# Hola\n\notra\n").unwrap();
         assert_eq!(std::fs::read_to_string(&ruta).unwrap(), "\u{feff}# Hola\r\n\r\notra\r\n");
-        assert!(!dir.join("a.md.apunte-tmp").exists());
+        assert!(!dir.join("a.md.folio-tmp").exists());
         assert!(n.cambio_externo().is_none());
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&ruta, "cambiado").unwrap();
@@ -449,7 +471,7 @@ mod pruebas {
 
     #[test]
     fn resumen_salta_titulo_y_codigo() {
-        let dir = std::env::temp_dir().join(format!("apunte-resumen-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folio-resumen-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("n.md");
         std::fs::write(&p, "# Título
@@ -460,6 +482,13 @@ codigo
 - [ ] **Comprar** pan
 ").unwrap();
         assert_eq!(resumen(&p), "Comprar pan");
+        std::fs::write(&p, "<p align=\"center\">
+  <img src=\"a.png\">
+</p>
+
+<p>Notas &amp; más</p>
+").unwrap();
+        assert_eq!(resumen(&p), "Notas & más");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

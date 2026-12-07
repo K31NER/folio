@@ -1,12 +1,12 @@
 [package]
-name = "apunte"
+name = "folio"
 version = "0.2.0"
 edition = "2024"
 description = "Lector y editor de notas Markdown nativo, pequeño y rápido, con imágenes y diagramas Mermaid"
 license = "MIT"
 
 [[bin]]
-name = "apunte"
+name = "folio"
 path = "src/main.rs"
 
 [dependencies]

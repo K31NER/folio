@@ -1,13 +1,14 @@
 // Sin consola: es una ventana.
 #![windows_subsystem = "windows"]
 
-//! Apunte: abre un .md en una ventana pequeña, lo muestra formateado y se edita ahí mismo. Todo nativo
+//! Folio: abre un .md en una ventana pequeña, lo muestra formateado y se edita ahí mismo. Todo nativo
 //! (ventana de Windows, dibujo por software, Mermaid y fórmulas en Rust) para que cada ventana gaste poca memoria.
 
 mod disposicion;
 mod doc;
 mod editor;
 mod formula;
+mod html;
 mod instalar;
 mod letras;
 mod nota;

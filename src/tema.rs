@@ -81,8 +81,8 @@ impl Tema {
 
     /// Lo que diga Windows (Ajustes → Personalización → Colores → modo de las apps).
     pub fn del_sistema() -> Self {
-        // APUNTE_TEMA=claro|oscuro fuerza uno (sirve para probar sin cambiar Windows).
-        let claro = match std::env::var("APUNTE_TEMA").as_deref() {
+        // FOLIO_TEMA=claro|oscuro fuerza uno (sirve para probar sin cambiar Windows).
+        let claro = match std::env::var("FOLIO_TEMA").as_deref() {
             Ok("claro") => true,
             Ok("oscuro") => false,
             _ => crate::sistema::apps_en_claro(),

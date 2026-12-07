@@ -1,6 +1,6 @@
-# Bienvenido a Apunte
+# Bienvenido a Folio
 
-Apunte abre tus notas **Markdown** en una ventana pequeña y las puedes editar *ahí mismo*, sobre el texto ya formateado. Todo se guarda solo.
+Folio abre tus notas **Markdown** en una ventana pequeña y las puedes editar *ahí mismo*, sobre el texto ya formateado. Todo se guarda solo.
 
 ![Portada de ejemplo](imagenes/portada.png)
 
@@ -12,7 +12,7 @@ Apunte abre tus notas **Markdown** en una ventana pequeña y las puedes editar *
 
 ### Tareas
 
-- [x] Instalar Apunte
+- [x] Instalar Folio
 - [x] Abrir esta nota
 - [ ] Escribir la primera nota propia
 
@@ -44,7 +44,7 @@ fn main() {
 
 ```mermaid
 flowchart LR
-    A[Doble clic en un .md] --> B(Apunte se abre)
+    A[Doble clic en un .md] --> B(Folio se abre)
     B --> C{¿Editar?}
     C -- Sí --> D[Escribes sobre el texto]
     C -- No --> E[Solo lees]

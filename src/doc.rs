@@ -615,6 +615,11 @@ pub fn en_linea(s: &str) -> Vec<Pieza> {
     out
 }
 
+/// Etiquetas HTML en línea que se entienden como formato (y no se muestran).
+const ETIQUETAS_FORMATO: &[&str] = &[
+    "br", "b", "strong", "i", "em", "s", "del", "strike", "code", "kbd", "mark", "a", "u", "ins", "span", "sup", "sub", "small", "font", "abbr",
+];
+
 fn en_linea_md(s: &str) -> Vec<Pieza> {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut v = Vec::new();
@@ -632,6 +637,8 @@ fn en_linea_md(s: &str) -> Vec<Pieza> {
     }
     let mut estilo = 0u8;
     let (mut neg, mut cur, mut tach) = (0, 0, 0);
+    // Etiquetas HTML de formato dentro del párrafo (<kbd>, <mark>…).
+    let (mut cod_h, mut marca_h) = (0, 0);
     let mut enlaces: Vec<String> = Vec::new();
     let pon = |v: &mut Vec<Pieza>, r: Range<usize>, tx: &str, extra: u8, enlaces: &[String], estilo: u8| {
         let texto = (&s[r.clone()] != tx).then(|| tx.to_string());
@@ -658,7 +665,7 @@ fn en_linea_md(s: &str) -> Vec<Pieza> {
             }
             Event::Text(tx) => {
                 estilo = if neg > 0 { NEGRITA } else { 0 } | if cur > 0 { CURSIVA } else { 0 } | if tach > 0 { TACHADO } else { 0 };
-                let e = if enlaces.is_empty() { 0 } else { ENLACE };
+                let e = if enlaces.is_empty() { 0 } else { ENLACE } | if cod_h > 0 { CODIGO } else { 0 } | if marca_h > 0 { RESALTADO } else { 0 };
                 pon(&mut v, r, &tx, e, &enlaces, estilo);
             }
             Event::Code(tx) => {
@@ -671,14 +678,41 @@ fn en_linea_md(s: &str) -> Vec<Pieza> {
                 };
                 pon(&mut v, r2, &tx, e, &enlaces, estilo);
             }
+            // Un salto simple dentro del párrafo es un espacio (como en cualquier visor de Markdown); el
+            // salto «duro» (dos espacios o \ al final de la línea) sí corta la línea.
             Event::SoftBreak | Event::HardBreak => {
                 let r2 = match s[r.clone()].find('\n') {
                     Some(i) => r.start + i..r.start + i + 1,
                     None => r.clone(),
                 };
-                pon(&mut v, r2, "\n", 0, &[], estilo);
+                let duro = matches!(ev, Event::HardBreak);
+                pon(&mut v, r2, if duro { "\n" } else { " " }, 0, &[], estilo);
             }
-            Event::Html(tx) | Event::InlineHtml(tx) => pon(&mut v, r, &tx, HTML, &[], estilo),
+            Event::InlineHtml(tx) => match crate::html::etiqueta_en_linea(&tx) {
+                Some((n, cierra, attrs)) if ETIQUETAS_FORMATO.contains(&n.as_str()) => {
+                    let paso = |x: &mut i32| if cierra { *x = (*x - 1).max(0) } else { *x += 1 };
+                    match n.as_str() {
+                        "br" => {
+                            pon(&mut v, r, "\n", 0, &[], estilo);
+                            continue;
+                        }
+                        "b" | "strong" => paso(&mut neg),
+                        "i" | "em" => paso(&mut cur),
+                        "s" | "del" | "strike" => paso(&mut tach),
+                        "code" | "kbd" => paso(&mut cod_h),
+                        "mark" => paso(&mut marca_h),
+                        "a" if cierra => {
+                            enlaces.pop();
+                        }
+                        "a" => enlaces.push(attrs.iter().find(|(k, _)| k == "href").map(|(_, u)| u.clone()).unwrap_or_default()),
+                        _ => {}
+                    }
+                    // La etiqueta no se ve (en crudo sí, atenuada).
+                    v.push(Pieza { rango: r, texto: Some(String::new()), estilo: 0, enlace: None });
+                }
+                _ => pon(&mut v, r, &tx, HTML, &[], estilo),
+            },
+            Event::Html(tx) => pon(&mut v, r, &tx, HTML, &[], estilo),
             Event::InlineMath(tx) | Event::DisplayMath(tx) => {
                 v.push(Pieza { rango: r, texto: Some(tx.to_string()), estilo: MATE, enlace: None });
             }
@@ -766,6 +800,15 @@ mod pruebas {
         assert_eq!(f.texto.as_deref(), Some("E = mc^2"));
         assert_eq!(&"La energía es $E = mc^2$, y $5 no."[f.rango.clone()], "$E = mc^2$");
         assert_eq!(p.iter().filter(|x| x.estilo & MATE != 0).count(), 1);
+        // Salto simple = espacio; <br> y etiquetas de formato.
+        let p = en_linea("una\nlínea");
+        assert!(p.iter().any(|x| x.texto.as_deref() == Some(" ")));
+        let t = "Pulsa <kbd>Ctrl</kbd> y <b>listo</b><br>fin";
+        let p = en_linea(t);
+        assert!(p.iter().any(|x| &t[x.rango.clone()] == "Ctrl" && x.estilo & CODIGO != 0));
+        assert!(p.iter().any(|x| &t[x.rango.clone()] == "listo" && x.estilo & NEGRITA != 0));
+        assert!(p.iter().any(|x| &t[x.rango.clone()] == "<br>" && x.texto.as_deref() == Some("\n")));
+        assert!(p.iter().any(|x| &t[x.rango.clone()] == "<kbd>" && x.texto.as_deref() == Some("")));
         let p = en_linea("antes ==ojo== después");
         let r = p.iter().find(|x| x.estilo & RESALTADO != 0).unwrap();
         assert_eq!(r.rango, 8..11);

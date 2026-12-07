@@ -7,7 +7,7 @@ Cualquier bloque de código marcado como `mermaid` se dibuja. Haz clic sobre uno
 ```mermaid
 sequenceDiagram
     participant U as Usuario
-    participant A as Apunte
+    participant A as Folio
     participant D as Disco
     U->>A: Escribe en la nota
     A-->>A: Espera 0,7 s sin cambios

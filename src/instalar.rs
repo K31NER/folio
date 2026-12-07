@@ -1,4 +1,4 @@
-//! `--instalar`: se copia a %LOCALAPPDATA%\Programs\Apunte (sin pedir administrador), se registra para abrir .md,
+//! `--instalar`: se copia a %LOCALAPPDATA%\Programs\Folio (sin pedir administrador), se registra para abrir .md,
 //! pone un acceso en el menú Inicio y abre la página de Windows para elegirlo como app predeterminada (Windows no
 //! deja que un programa se ponga solo como predeterminado).
 
@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CLASES: &str = r"HKCU\Software\Classes";
+/// Se llama así desde cuando la app era «Apunte». No se cambia: Windows guarda con este nombre la elección de
+/// app predeterminada del usuario, y cambiarlo la borraría (volvería a preguntar con qué abrir los .md).
 const PROGID: &str = "Apunte.md";
-const CAPACIDADES: &str = r"Software\Apunte\Capabilities";
+const CAPACIDADES: &str = r"Software\Folio\Capabilities";
 
 fn sistema32(programa: &str) -> PathBuf {
     std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join(programa)
@@ -29,16 +31,28 @@ fn reg(clave: &str, valor: Option<&str>, dato: &str) -> bool {
 }
 
 pub fn carpeta() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Apunte")
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Folio")
 }
 
 fn menu_inicio() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs\Apunte.lnk")
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs\Folio.lnk")
+}
+
+/// Lo que dejó la versión que se llamaba «Apunte» (menos el ProgID, que se reusa).
+fn quitar_nombre_viejo() {
+    oculto("reg.exe", &["delete", &format!(r"{CLASES}\Applications\Apunte.exe"), "/f"]);
+    oculto("reg.exe", &["delete", r"HKCU\Software\Apunte", "/f"]);
+    oculto("reg.exe", &["delete", r"HKCU\Software\RegisteredApplications", "/v", "Apunte", "/f"]);
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+    let _ = std::fs::remove_file(base.join(r"Microsoft\Windows\Start Menu\Programs\Apunte.lnk"));
+    let viejo = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Apunte");
+    // Si una ventana vieja sigue abierta, el .exe no se deja borrar: queda para la próxima instalación.
+    let _ = std::fs::remove_dir_all(viejo);
 }
 
 pub fn instalar() {
     let dir = carpeta();
-    let destino = dir.join("Apunte.exe");
+    let destino = dir.join("Folio.exe");
     let actual = std::env::current_exe().unwrap_or_default();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -46,7 +60,7 @@ pub fn instalar() {
     if actual != destino {
         // Si hay una ventana abierta con la versión vieja, Windows no deja sobrescribirla pero sí renombrarla.
         if destino.exists() {
-            let viejo = dir.join("Apunte.old");
+            let viejo = dir.join("Folio.old");
             let _ = std::fs::remove_file(&viejo);
             let _ = std::fs::rename(&destino, &viejo);
         }
@@ -54,10 +68,11 @@ pub fn instalar() {
             return;
         }
     }
+    quitar_nombre_viejo();
     registrar(&destino);
     acceso(&destino);
-    // La página de Ajustes de Apunte para elegirlo como predeterminado de .md.
-    let _ = Command::new(sistema32("cmd.exe")).args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=Apunte"]).status();
+    // La página de Ajustes de Folio para elegirlo como predeterminado de .md.
+    let _ = Command::new(sistema32("cmd.exe")).args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=Folio"]).status();
 }
 
 fn registrar(exe: &Path) {
@@ -68,16 +83,16 @@ fn registrar(exe: &Path) {
     reg(&format!(r"{CLASES}\{PROGID}"), Some("FriendlyTypeName"), "Nota Markdown");
     reg(&format!(r"{CLASES}\{PROGID}\DefaultIcon"), None, &icono);
     reg(&format!(r"{CLASES}\{PROGID}\shell\open\command"), None, &abrir);
-    reg(&format!(r"{CLASES}\Applications\Apunte.exe"), Some("FriendlyAppName"), "Apunte");
-    reg(&format!(r"{CLASES}\Applications\Apunte.exe\shell\open\command"), None, &abrir);
+    reg(&format!(r"{CLASES}\Applications\Folio.exe"), Some("FriendlyAppName"), "Folio");
+    reg(&format!(r"{CLASES}\Applications\Folio.exe\shell\open\command"), None, &abrir);
     for ext in [".md", ".markdown"] {
         reg(&format!(r"{CLASES}\{ext}\OpenWithProgids"), Some(PROGID), "");
-        reg(&format!(r"{CLASES}\Applications\Apunte.exe\SupportedTypes"), Some(ext), "");
+        reg(&format!(r"{CLASES}\Applications\Folio.exe\SupportedTypes"), Some(ext), "");
         reg(&format!(r"HKCU\{CAPACIDADES}\FileAssociations"), Some(ext), PROGID);
     }
-    reg(&format!(r"HKCU\{CAPACIDADES}"), Some("ApplicationName"), "Apunte");
+    reg(&format!(r"HKCU\{CAPACIDADES}"), Some("ApplicationName"), "Folio");
     reg(&format!(r"HKCU\{CAPACIDADES}"), Some("ApplicationDescription"), "Lee y edita notas Markdown");
-    reg(r"HKCU\Software\RegisteredApplications", Some("Apunte"), CAPACIDADES);
+    reg(r"HKCU\Software\RegisteredApplications", Some("Folio"), CAPACIDADES);
     avisar_explorador();
 }
 
@@ -94,16 +109,17 @@ fn acceso(exe: &Path) {
 pub fn desinstalar() {
     for clave in [
         format!(r"{CLASES}\{PROGID}"),
-        format!(r"{CLASES}\Applications\Apunte.exe"),
-        r"HKCU\Software\Apunte".to_string(),
+        format!(r"{CLASES}\Applications\Folio.exe"),
+        r"HKCU\Software\Folio".to_string(),
     ] {
         oculto("reg.exe", &["delete", &clave, "/f"]);
     }
     for ext in [".md", ".markdown"] {
         oculto("reg.exe", &["delete", &format!(r"{CLASES}\{ext}\OpenWithProgids"), "/v", PROGID, "/f"]);
     }
-    oculto("reg.exe", &["delete", r"HKCU\Software\RegisteredApplications", "/v", "Apunte", "/f"]);
+    oculto("reg.exe", &["delete", r"HKCU\Software\RegisteredApplications", "/v", "Folio", "/f"]);
     let _ = std::fs::remove_file(menu_inicio());
+    quitar_nombre_viejo();
     avisar_explorador();
 }
 

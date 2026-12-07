@@ -247,10 +247,10 @@ pub mod portapapeles {
 }
 
 #[allow(dead_code)]
-/// Registro para depurar: solo si la variable APUNTE_LOG apunta a un archivo.
+/// Registro para depurar: solo si la variable FOLIO_LOG apunta a un archivo.
 pub fn registro(s: &str) {
     static RUTA: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-    if let Some(r) = RUTA.get_or_init(|| std::env::var_os("APUNTE_LOG")) {
+    if let Some(r) = RUTA.get_or_init(|| std::env::var_os("FOLIO_LOG")) {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(r) {
             let _ = writeln!(f, "{s}");

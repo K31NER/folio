@@ -1,10 +1,16 @@
-# Apunte
+<p align="center">
+  <img src="assets/icono.png" width="112" alt="Logo de Folio">
+</p>
+
+<h1 align="center">Folio</h1>
+
+<p align="center">Notas Markdown nativas para Windows: ligeras, al instante y editables sobre lo formateado.</p>
 
 Lector y editor de notas **Markdown** para Windows, al estilo de Notas de macOS: una ventana de un cuarto de
 pantalla, con la lista de notas de la carpeta a un lado y la nota al otro. Se edita **directamente sobre el texto
 formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 12 MB** de memoria propia.
 
-![Apunte](docs/captura.png)
+![Folio](docs/captura.png)
 
 ## Qué hace
 
@@ -20,10 +26,13 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
 - **Fórmulas** LaTeX: `$…$` dentro del texto y bloques `$$…$$`, con la calidad de KaTeX. Al poner el cursor en un
   bloque ves el LaTeX y la fórmula debajo, al día mientras escribes; si algo está mal escrito se ve en rojo.
 - **Imágenes**: las relativas a la nota se muestran; las que pegas o arrastras se guardan en `imagenes/` junto a la nota.
+- **HTML sencillo**, como el de los README: `<p align="center">`, `<img width>`, `<h1>`, `<br>`, `<b>`, `<kbd>`,
+  enlaces… Se dibuja sin navegador; al poner el cursor encima ves el HTML para editarlo.
 - **Lista de notas** de la carpeta, la más reciente primero, con fecha y un adelanto; buscador; clic derecho para
   cambiar el nombre, mostrar en el Explorador o mover a la papelera de reciclaje.
 - **Esconder en el borde** (separador): la ventana se guarda como una pestaña en el borde derecho de la pantalla;
-  al pasar el ratón asoma y con un clic vuelve. Varias notas escondidas se apilan.
+  al pasar el ratón asoma y con un clic vuelve. Varias notas escondidas se apilan. En **Ajustes** (engranaje o
+  Ctrl + ,) eliges cuánto se ve: discreto, medio, amplio o la pestaña entera.
 - **Fijar encima** de las demás ventanas y **modo lectura** (candado: no se puede editar por error; los enlaces se
   abren con un clic).
 - Si otro programa cambia el archivo, se actualiza al volver a la ventana.
@@ -42,6 +51,7 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
 | Ctrl + L | Mostrar u ocultar la lista |
 | Ctrl + F | Buscar en la lista |
 | Ctrl + Mayús + O | Esquema de títulos |
+| Ctrl + , | Ajustes |
 | Ctrl + B / I / K | Negrita / cursiva / enlace |
 | Ctrl + rueda, Ctrl + + / − / 0 | Tamaño del texto |
 | Ctrl + clic | Abrir un enlace (web en el navegador, otra nota en otra ventana) |
@@ -51,14 +61,14 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
 
 ```powershell
 cargo build --release
-.\target\release\apunte.exe --instalar
+.\target\release\folio.exe --instalar
 ```
 
-Se copia a `%LOCALAPPDATA%\Programs\Apunte` (no pide administrador), se registra para abrir `.md` y `.markdown`,
+Se copia a `%LOCALAPPDATA%\Programs\Folio` (no pide administrador), se registra para abrir `.md` y `.markdown`,
 pone un acceso en el menú Inicio y abre la página de Windows para elegirlo como **app predeterminada** (Windows no
-deja que un programa se ponga solo como predeterminado: ahí eliges Apunte para `.md`).
+deja que un programa se ponga solo como predeterminado: ahí eliges Folio para `.md`).
 
-`Apunte.exe --desinstalar` quita el registro y el acceso.
+`Folio.exe --desinstalar` quita el registro y el acceso.
 
 ## Cómo está hecho
 
@@ -78,7 +88,7 @@ deja que un programa se ponga solo como predeterminado: ahí eliges Apunte para 
   imagen y diagrama, 12 MB con seis diagramas (19–32 MB contando las bibliotecas de Windows compartidas). Escondida
   en el borde baja todavía más. Abre en unos 0,1 s. El `.exe` pesa 28 MB y no necesita nada más.
 - Si el archivo no es UTF-8 (ANSI o UTF-16 del Bloc de notas) se guarda en la misma codificación. Si guardar falla,
-  lo escrito queda en `%APPDATA%\Apunte
+  lo escrito queda en `%APPDATA%\Folio
 ecuperadas`; si otro programa cambió la nota mientras la editabas, su
   versión queda al lado como «nombre (cambio externo).md».
 

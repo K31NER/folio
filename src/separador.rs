@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const CLASE: &str = "ApunteSeparador";
+const CLASE: &str = "FolioSeparador";
 
 struct Estado {
     principal: HWND,
@@ -39,8 +39,19 @@ pub fn registrar(instancia: windows_sys::Win32::Foundation::HINSTANCE) {
     unsafe { RegisterClassExW(&wc) };
 }
 
+/// Cuánto se ve la pestaña sin el ratón encima. Medio deja ver el ícono; el tope es la pestaña entera.
+pub fn asomo(nivel: u8, w: f32, alto: f32) -> f32 {
+    let discreto = (alto * 0.3).round().max(8.0);
+    match nivel {
+        0 => discreto,
+        1 => alto.min(w),
+        2 => (alto + (w - alto) / 2.0).round().clamp(discreto, w),
+        _ => w,
+    }
+}
+
 /// Crea la pestaña con la imagen ya dibujada (RGBA premultiplicado).
-pub fn crear(principal: HWND, imagen: &Pixmap, alto: i32) -> HWND {
+pub fn crear(principal: HWND, imagen: &Pixmap, alto: i32, nivel: u8) -> HWND {
     unsafe {
         let (w, h) = (imagen.width() as i32, imagen.height() as i32);
         // Monitor de la ventana y hueco libre entre las otras pestañas.
@@ -89,12 +100,12 @@ pub fn crear(principal: HWND, imagen: &Pixmap, alto: i32) -> HWND {
             }
         }
         let viejo = SelectObject(dc, bmp);
-        let asomo = (alto as f32 * 0.3).round().max(8.0);
+        let asomo = asomo(nivel, w as f32, alto as f32);
         let estado = Box::new(Estado { principal, dc, bmp, viejo, w, h, visible: 1.0, meta: asomo, asomo, x_der: wa.right, y, dentro: false });
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             clase.as_ptr(),
-            crate::sistema::ancho("Apunte").as_ptr(),
+            crate::sistema::ancho("Folio").as_ptr(),
             WS_POPUP,
             wa.right - 1,
             y,
