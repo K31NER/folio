@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const BARRA: f32 = 46.0;
-const LATERAL: f32 = 250.0;
+const LATERAL: f32 = 200.0;
 const FILA: f32 = 60.0;
 const T_GUARDAR: usize = 1;
 const T_PARPADEO: usize = 2;
@@ -79,7 +79,11 @@ enum Zona {
     ItemRes(usize),
     /// La cajita donde se escribe la nota.
     ResCaja,
+    /// «⋯»: los botones que no caben.
+    Mas,
     FiltroRes(u8),
+    /// Una opción del menú «⋯» (índice en `en_mas`).
+    OpcionMas(u8),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,6 +124,8 @@ enum Arrastre {
 #[derive(Clone)]
 enum Menu {
     Esquema,
+    /// Los botones de la barra que no caben en una ventana angosta.
+    Mas,
     Nota(PathBuf),
     Editor,
 }
@@ -187,6 +193,10 @@ pub struct App {
     /// Los resaltados de la nota, en orden (se rehacen cuando cambia el texto).
     resaltes: Vec<Resalte>,
     barra_res: Option<BarraRes>,
+    /// Botones de la barra que quedaron en el menú «⋯».
+    en_mas: Vec<Zona>,
+    /// El menú «⋯» está abierto.
+    menu_mas: bool,
     /// La tecla N abrió la nota: su WM_CHAR («n») no se escribe.
     tragar_char: bool,
     ultimo_color: u8,
@@ -371,6 +381,8 @@ pub fn correr(ruta: Option<PathBuf>) {
             resaltar: false,
             resaltes: Vec::new(),
             barra_res: None,
+            en_mas: Vec::new(),
+            menu_mas: false,
             tragar_char: false,
             ultimo_color: 0,
             filtro_color: None,
@@ -890,6 +902,9 @@ impl App {
 
     fn activar(&mut self, activa: bool) {
         self.activa = activa;
+        if !activa {
+            self.menu_mas = false;
+        }
         if activa && !self.oculta {
             self.revisar_tema();
             if !self.sucio {
@@ -1201,10 +1216,27 @@ impl App {
             (Zona::Lectura, if self.lectura && !self.resaltar { '\u{E72E}' } else { '\u{E785}' }, self.lectura && !self.resaltar),
             (Zona::Esquema, '\u{E8FD}', false),
         ];
-        for (z, glifo, encendido) in herramientas {
-            if self.ajustes || (self.nota.is_none() && !matches!(z, Zona::Abrir | Zona::Ajustes)) {
-                continue;
+        let mut visibles: Vec<(Zona, char, bool)> =
+            herramientas.into_iter().filter(|(z, _, _)| !self.ajustes && (self.nota.is_some() || matches!(z, Zona::Abrir | Zona::Ajustes))).collect();
+        // Si no caben junto al título, los menos usados pasan al menú «⋯» (el título guarda un mínimo).
+        let izq = g.lat + 10.0 * e + if self.lateral { 6.0 * e } else { 2.0 * (paso + 2.0 * e) + 6.0 * e };
+        let minimo_titulo = if self.nota.is_some() { 110.0 * e } else { 0.0 };
+        let caben = ((x_der - izq - minimo_titulo) / paso).floor().max(0.0) as usize;
+        self.en_mas.clear();
+        if visibles.len() > caben {
+            for z in [Zona::Abrir, Zona::Fijar, Zona::Ajustes, Zona::Esquema, Zona::Lectura, Zona::Resaltar, Zona::Separar] {
+                if visibles.len() + 1 <= caben {
+                    break;
+                }
+                if let Some(k) = visibles.iter().position(|v| v.0 == z) {
+                    self.en_mas.push(visibles.remove(k).0);
+                }
             }
+            if !self.en_mas.is_empty() {
+                visibles.insert(0, (Zona::Mas, '\u{E712}', false));
+            }
+        }
+        for (z, glifo, encendido) in visibles {
             x_der -= paso;
             let r = R { x: x_der, y: yb, w: paso, h: paso };
             self.boton(r, z, glifo, encendido);
@@ -1254,6 +1286,7 @@ impl App {
             }
         }
         self.pintar_globo();
+        self.pintar_menu_mas();
     }
 
     fn icono(&mut self, glifo: char, r: R, tam: f32, color: Rgba) {
@@ -1393,7 +1426,23 @@ impl App {
         let ly0 = by + bhh + 10.0 * e;
         let fila = (FILA * e).round();
         let vis = self.items_visibles();
-        let max_scroll = (vis.len() as f32 * fila - (h - ly0)).max(0.0);
+        // Un título largo sigue en un segundo renglón (y la fila crece).
+        let tam_t = (13.5 * e).round();
+        let ancho_t = lw - 40.0 * e;
+        let extra = (19.0 * e).round();
+        let titulos: Vec<Vec<String>> = vis
+            .iter()
+            .map(|&i| {
+                let nombre = self.items[i].nombre.clone();
+                if letras::ancho(&self.le.etiqueta(&nombre, tam_t, 600, Fam::Sans, 0.0)) <= ancho_t {
+                    return vec![nombre];
+                }
+                let l = self.envolver(&nombre, tam_t, 600, ancho_t);
+                if l.len() <= 2 { l } else { vec![l[0].clone(), l[1..].join(" ")] }
+            })
+            .collect();
+        let altos: Vec<f32> = titulos.iter().map(|l| fila + (l.len().max(1) - 1) as f32 * extra).collect();
+        let max_scroll = (altos.iter().sum::<f32>() - (h - ly0)).max(0.0);
         self.scroll_lat = self.scroll_lat.clamp(0.0, max_scroll);
         let rec = Recorte::de(0.0, ly0, lw, h - ly0);
         let actual = self.nota.as_ref().map(|n| n.ruta.to_string_lossy().into_owned());
@@ -1404,16 +1453,20 @@ impl App {
             let bw2 = letras::ancho(&b);
             self.le.pintar(&mut self.lienzo, &b, (lw - bw2) / 2.0, ly0 + 20.0 * e, t.tenue, rec);
         }
-        for (k, &i) in vis.iter().enumerate() {
-            let y = ly0 + k as f32 * fila - self.scroll_lat;
-            if y + fila < ly0 {
+        let mut y = ly0 - self.scroll_lat;
+        for (n, &i) in vis.iter().enumerate() {
+            let alto = altos[n];
+            let y_fila = y;
+            y += alto;
+            if y_fila + alto < ly0 {
                 continue;
             }
-            if y > h {
+            if y_fila > h {
                 break;
             }
+            let y = y_fila;
             let it = self.items[i].clone();
-            let r = R { x: 8.0 * e, y, w: lw - 16.0 * e, h: fila - 2.0 * e };
+            let r = R { x: 8.0 * e, y, w: lw - 16.0 * e, h: alto - 2.0 * e };
             let es_actual = actual.as_deref() == Some(it.ruta.as_str());
             let k = self.rutas_zona.len();
             let fondo = if es_actual { t.acento_suave } else if self.sobre == Some(Zona::Item(k)) { t.superficie } else { [0, 0, 0, 0] };
@@ -1423,12 +1476,14 @@ impl App {
             }
             let px = r.x + 12.0 * e;
             let ancho_t = r.w - 24.0 * e;
-            let b = self.le.etiqueta(&it.nombre, (13.5 * e).round(), 600, Fam::Sans, ancho_t);
-            self.le.pintar(&mut self.lienzo, &b, px, r.y + 9.0 * e, t.texto, rec);
+            for (m, linea) in titulos[n].iter().enumerate() {
+                let b = self.le.etiqueta(linea, tam_t, 600, Fam::Sans, ancho_t);
+                self.le.pintar(&mut self.lienzo, &b, px, r.y + 9.0 * e + m as f32 * extra, t.texto, rec);
+            }
             let fecha = fecha_corta(it.fecha, &ahora);
             let bf = self.le.etiqueta(&fecha, (12.0 * e).round(), 400, Fam::Sans, 0.0);
             let fw = letras::ancho(&bf);
-            let y2 = r.y + 32.0 * e;
+            let y2 = r.y + 32.0 * e + (titulos[n].len().max(1) - 1) as f32 * extra;
             self.le.pintar(&mut self.lienzo, &bf, px, y2, t.suave, rec);
             if !it.resumen.is_empty() && ancho_t - fw - 8.0 * e > 20.0 * e {
                 let br = self.le.etiqueta(&it.resumen, (12.0 * e).round(), 400, Fam::Sans, ancho_t - fw - 8.0 * e);
@@ -1589,6 +1644,11 @@ impl App {
 
     fn presionar(&mut self, x: f32, y: f32) {
         let z = self.zona_en(x, y);
+        if self.menu_mas && !matches!(z, Some(Zona::Mas | Zona::OpcionMas(_))) {
+            self.menu_mas = false;
+            self.repintar();
+            return;
+        }
         self.presionado = z;
         self.ayuda = false;
         let ahora = Instant::now();
@@ -1701,6 +1761,21 @@ impl App {
                 self.redisponer = true;
             }
             Zona::Esquema => self.menu_esquema(),
+            Zona::Mas => self.menu_mas(),
+            Zona::OpcionMas(k) => {
+                self.menu_mas = false;
+                let id = match self.en_mas.get(k as usize) {
+                    Some(Zona::Ajustes) => 1,
+                    Some(Zona::Abrir) => 2,
+                    Some(Zona::Separar) => 3,
+                    Some(Zona::Fijar) => 4,
+                    Some(Zona::Esquema) => 5,
+                    Some(Zona::Resaltar) => 6,
+                    Some(Zona::Lectura) => 7,
+                    _ => 0,
+                };
+                self.elegido(Menu::Mas, id);
+            }
             Zona::Resaltar => self.alternar_resaltar(),
             Zona::ResColor(k) => self.aplicar_color(k),
             Zona::ResNota => self.empezar_nota(),
@@ -1815,6 +1890,19 @@ impl App {
 
     fn elegido(&mut self, tipo: Menu, id: u32) {
         match tipo {
+            Menu::Mas => match id {
+                1 => self.abrir_ajustes(),
+                2 => self.pendientes.push(Orden::Dialogo),
+                3 => self.esconder(),
+                4 => {
+                    self.fijada = !self.fijada;
+                    self.pendientes.push(Orden::Fijar(self.fijada));
+                }
+                5 => self.menu_esquema(),
+                6 => self.alternar_resaltar(),
+                7 => self.alternar_lectura(),
+                _ => {}
+            },
             Menu::Esquema => {
                 let titulos = self.titulos();
                 if let Some((_, _, pos)) = titulos.get(id as usize - 100) {
@@ -2086,6 +2174,11 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if vk == VK_ESCAPE && self.menu_mas {
+            self.menu_mas = false;
+            self.repintar();
+            return true;
         }
         if vk == VK_ESCAPE {
             self.barra_res = None;
@@ -2714,7 +2807,7 @@ impl App {
         let t = self.tema.clone();
         let (w, h) = (self.w as f32, self.h as f32);
         let tam = (12.5 * e).round();
-        let lineas = self.envolver(&nota, tam, 260.0 * e);
+        let lineas = self.envolver(&nota, tam, 400, 260.0 * e);
         let bufs: Vec<_> = lineas.iter().map(|l| self.le.etiqueta(l, tam, 400, Fam::Sans, 0.0)).collect();
         let lh = bufs.first().map(|b| b.metrics().line_height).unwrap_or(tam * 1.3);
         let bw = bufs.iter().map(|b| letras::ancho(b)).fold(0.0, f32::max) + 24.0 * e;
@@ -2736,13 +2829,13 @@ impl App {
     }
 
     /// Parte un texto en líneas que quepan en `max` (respeta los saltos de la nota).
-    fn envolver(&mut self, texto: &str, tam: f32, max: f32) -> Vec<String> {
+    fn envolver(&mut self, texto: &str, tam: f32, peso: u16, max: f32) -> Vec<String> {
         let mut lineas = vec![];
         for parrafo in texto.split('\n') {
             let mut actual = String::new();
             for palabra in parrafo.split(' ') {
                 let prueba = if actual.is_empty() { palabra.to_string() } else { format!("{actual} {palabra}") };
-                if !actual.is_empty() && letras::ancho(&self.le.etiqueta(&prueba, tam, 400, Fam::Sans, 0.0)) > max {
+                if !actual.is_empty() && letras::ancho(&self.le.etiqueta(&prueba, tam, peso, Fam::Sans, 0.0)) > max {
                     lineas.push(std::mem::replace(&mut actual, palabra.to_string()));
                 } else {
                     actual = prueba;
@@ -2830,6 +2923,78 @@ impl App {
             .iter()
             .filter_map(|b| if let Tipo::Titulo(n) = b.tipo { Some((n, doc::interior(&self.ed.texto, b).texto.replace(['*', '`', '_'], ""), b.rango.start)) } else { None })
             .collect()
+    }
+
+    fn menu_mas(&mut self) {
+        self.menu_mas = !self.menu_mas;
+        self.repintar();
+    }
+
+    /// (ícono, nombre, atajo, encendido) de un botón que quedó en el menú «⋯».
+    fn opcion_mas(&self, z: Zona) -> (char, &'static str, &'static str, bool) {
+        match z {
+            Zona::Ajustes => ('\u{E713}', "Ajustes", "Ctrl+,", false),
+            Zona::Abrir => ('\u{E838}', "Abrir otra nota", "Ctrl+O", false),
+            Zona::Separar => ('\u{EDE1}', "Esconder en el borde", "Ctrl+H", false),
+            Zona::Fijar if self.fijada => ('\u{E841}', "Dejar de fijar encima", "", true),
+            Zona::Fijar => ('\u{E718}', "Fijar encima de las demás", "", false),
+            Zona::Resaltar if self.resaltar => ('\u{E7E6}', "Dejar de resaltar", "Ctrl+R", true),
+            Zona::Resaltar => ('\u{E7E6}', "Resaltar y anotar", "Ctrl+R", false),
+            Zona::Lectura if self.lectura && !self.resaltar => ('\u{E72E}', "Volver a editar", "Ctrl+E", true),
+            Zona::Lectura => ('\u{E785}', "Modo lectura", "Ctrl+E", false),
+            _ => ('\u{E8FD}', "Ir a un título", "Ctrl+Mayús+O", false),
+        }
+    }
+
+    /// El menú «⋯», dibujado como el resto de la app, bajo su botón.
+    fn pintar_menu_mas(&mut self) {
+        if !self.menu_mas || self.en_mas.is_empty() {
+            return;
+        }
+        let Some(boton) = self.zonas.iter().find(|(_, z)| *z == Zona::Mas).map(|(r, _)| *r) else {
+            self.menu_mas = false;
+            return;
+        };
+        let e = self.e;
+        let t = self.tema.clone();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let todo = Recorte::de(0.0, 0.0, w, h);
+        let tam = (13.0 * e).round();
+        let opciones: Vec<_> = self.en_mas.iter().map(|&z| self.opcion_mas(z)).collect();
+        let mut ancho_txt: f32 = 0.0;
+        for (_, nombre, atajo, _) in &opciones {
+            let a = letras::ancho(&self.le.etiqueta(nombre, tam, 400, Fam::Sans, 0.0));
+            let b = if atajo.is_empty() { 0.0 } else { letras::ancho(&self.le.etiqueta(atajo, (12.0 * e).round(), 400, Fam::Sans, 0.0)) + 24.0 * e };
+            ancho_txt = ancho_txt.max(a + b);
+        }
+        let fila = (34.0 * e).round();
+        let pad = (6.0 * e).round();
+        let mw = (ancho_txt + 58.0 * e).max(200.0 * e).round();
+        let mh = fila * opciones.len() as f32 + 2.0 * pad;
+        let x = (boton.x + boton.w - mw).clamp(6.0 * e, (w - mw - 6.0 * e).max(6.0 * e)).round();
+        let y = (boton.y + boton.h + 4.0 * e).round();
+        pincel::sombra(&mut self.lienzo, x, y, mw, mh, 10.0 * e, 6.0 * e, 16.0 * e, [0, 0, 0, if t.oscuro { 140 } else { 45 }]);
+        pincel::rect(&mut self.lienzo, x, y, mw, mh, 10.0 * e, t.superficie2);
+        pincel::borde(&mut self.lienzo, x, y, mw, mh, 10.0 * e, e.max(1.0), t.borde);
+        // Fondo que tapa los clics de lo de abajo.
+        self.zonas.push((R { x, y, w: mw, h: mh }, Zona::Mas));
+        for (k, (glifo, nombre, atajo, encendido)) in opciones.into_iter().enumerate() {
+            let r = R { x: x + pad, y: y + pad + k as f32 * fila, w: mw - 2.0 * pad, h: fila };
+            let z = Zona::OpcionMas(k as u8);
+            if self.sobre == Some(z) {
+                pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 6.0 * e, t.superficie);
+            }
+            let color_i = if encendido { t.acento } else { t.suave };
+            self.icono(glifo, R { x: r.x + 4.0 * e, y: r.y, w: 28.0 * e, h: r.h }, 13.0, color_i);
+            let b = self.le.etiqueta(nombre, tam, 400, Fam::Sans, 0.0);
+            self.le.pintar(&mut self.lienzo, &b, r.x + 38.0 * e, (r.y + (r.h - b.metrics().line_height) / 2.0).round(), t.texto, todo);
+            if !atajo.is_empty() {
+                let ba = self.le.etiqueta(atajo, (12.0 * e).round(), 400, Fam::Sans, 0.0);
+                let aw = letras::ancho(&ba);
+                self.le.pintar(&mut self.lienzo, &ba, r.x + r.w - aw - 10.0 * e, (r.y + (r.h - ba.metrics().line_height) / 2.0).round(), t.tenue, todo);
+            }
+            self.zonas.push((r, z));
+        }
     }
 
     fn menu_esquema(&mut self) {
@@ -3414,6 +3579,7 @@ fn texto_ayuda(z: Zona, lectura: bool, fijada: bool) -> Option<&'static str> {
         Zona::Nueva => "Nueva nota (Ctrl+N)",
         Zona::Esquema => "Ir a un título (Ctrl+Mayús+O)",
         Zona::Ajustes => "Ajustes (Ctrl+,)",
+        Zona::Mas => "Más opciones",
         Zona::Resaltar => "Resaltar y anotar (Ctrl+R)",
         Zona::Lectura if lectura => "Volver a editar (Ctrl+E)",
         Zona::Lectura => "Modo lectura (Ctrl+E)",
