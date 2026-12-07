@@ -7,11 +7,89 @@ use std::time::SystemTime;
 
 const BOM: &str = "\u{feff}";
 
+/// Cómo venía codificado el archivo: se guarda igual.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cod {
+    Utf8,
+    /// UTF-16 LE con BOM (el «Unicode» del Bloc de notas).
+    Utf16,
+    /// No era UTF-8 válido: Windows-1252.
+    Ansi,
+}
+
+/// Bytes 0x80–0x9F de Windows-1252 (los indefinidos se quedan como el mismo código, así vuelven igual).
+const W1252: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+];
+
+fn decodificar(bytes: Vec<u8>) -> (String, Cod) {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let u: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return (String::from_utf16_lossy(&u), Cod::Utf16);
+    }
+    match String::from_utf8(bytes) {
+        Ok(t) => (t, Cod::Utf8),
+        Err(e) => {
+            let t = e
+                .into_bytes()
+                .iter()
+                .map(|&b| match b {
+                    0x80..=0x9F => char::from_u32(W1252[(b - 0x80) as usize] as u32).unwrap_or('?'),
+                    _ => b as char,
+                })
+                .collect();
+            (t, Cod::Ansi)
+        }
+    }
+}
+
+fn codificar(t: &str, cod: Cod) -> std::io::Result<Vec<u8>> {
+    Ok(match cod {
+        Cod::Utf8 => t.as_bytes().to_vec(),
+        Cod::Utf16 => [0xFF, 0xFE].into_iter().chain(t.encode_utf16().flat_map(|u| u.to_le_bytes())).collect(),
+        Cod::Ansi => {
+            let mut v = Vec::with_capacity(t.len());
+            for c in t.chars() {
+                let u = c as u32;
+                let b = if u < 0x80 || (0xA0..=0xFF).contains(&u) {
+                    Some(u as u8)
+                } else {
+                    W1252.iter().position(|&x| x as u32 == u).map(|i| 0x80 + i as u8)
+                };
+                match b {
+                    Some(b) => v.push(b),
+                    None => {
+                        return Err(std::io::Error::other(format!(
+                            "la nota está en ANSI y «{c}» no cabe en esa codificación (ábrela en el Bloc de notas y guárdala como UTF-8)"
+                        )))
+                    }
+                }
+            }
+            v
+        }
+    })
+}
+
+/// Mueve `de` a `a` y no vuelve hasta que está en el disco. Con `reemplazar`, pisa `a` si existe.
+fn mover(de: &Path, a: &Path, reemplazar: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+    let w = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let banderas = MOVEFILE_WRITE_THROUGH | if reemplazar { MOVEFILE_REPLACE_EXISTING } else { 0 };
+    if unsafe { MoveFileExW(w(de).as_ptr(), w(a).as_ptr(), banderas) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub struct Nota {
     pub ruta: PathBuf,
     /// Venía con \r\n: se guarda igual (el editor trabaja con \n).
     crlf: bool,
     bom: bool,
+    cod: Cod,
+    /// Si al guardar se vio que otro programa había cambiado el archivo, dónde quedó esa versión.
+    pub conflicto: Option<PathBuf>,
     /// Fecha de la última vez que se leyó o guardó: si cambia, otro programa lo tocó.
     pub fecha: Option<SystemTime>,
 }
@@ -23,9 +101,8 @@ fn fecha(ruta: &Path) -> Option<SystemTime> {
 impl Nota {
     pub fn abrir(ruta: &Path) -> std::io::Result<(Nota, String)> {
         let ruta = std::path::absolute(ruta)?;
-        let bytes = std::fs::read(&ruta)?;
-        let mut texto = String::from_utf8_lossy(&bytes).into_owned();
-        let bom = texto.starts_with(BOM);
+        let (mut texto, cod) = decodificar(std::fs::read(&ruta)?);
+        let bom = cod == Cod::Utf8 && texto.starts_with(BOM);
         if bom {
             texto.drain(..BOM.len());
         }
@@ -34,7 +111,7 @@ impl Nota {
             texto = texto.replace("\r\n", "\n");
         }
         let fecha = fecha(&ruta);
-        Ok((Nota { ruta, crlf, bom, fecha }, texto))
+        Ok((Nota { ruta, crlf, bom, cod, conflicto: None, fecha }, texto))
     }
 
     pub fn nueva(ruta: &Path) -> std::io::Result<Nota> {
@@ -49,6 +126,7 @@ impl Nota {
         self.ruta.parent().unwrap_or(Path::new("."))
     }
 
+    #[allow(dead_code)]
     pub fn nombre(&self) -> String {
         self.ruta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
@@ -64,11 +142,26 @@ impl Nota {
         } else {
             salida.push_str(texto);
         }
+        let bytes = codificar(&salida, self.cod)?;
+        // Otro programa lo cambió desde que lo leímos: esa versión se guarda aparte en vez de perderse.
+        if let (Some(antes), Some(ahora)) = (self.fecha, fecha(&self.ruta)) {
+            if antes != ahora {
+                let base = self.ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let copia = nombre_libre(self.carpeta(), &format!("{base} (cambio externo)"));
+                std::fs::copy(&self.ruta, &copia)?;
+                self.conflicto = Some(copia);
+            }
+        }
         let mut temporal = self.ruta.clone().into_os_string();
         temporal.push(".apunte-tmp");
         let temporal = PathBuf::from(temporal);
-        std::fs::write(&temporal, salida.as_bytes())?;
-        if let Err(e) = std::fs::rename(&temporal, &self.ruta) {
+        let escrito = (|| {
+            use std::io::Write as _;
+            let mut f = std::fs::File::create(&temporal)?;
+            f.write_all(&bytes)?;
+            f.sync_all()
+        })();
+        if let Err(e) = escrito.and_then(|_| mover(&temporal, &self.ruta, true)) {
             let _ = std::fs::remove_file(&temporal);
             return Err(e);
         }
@@ -139,8 +232,41 @@ pub fn guardar_tamano(t: Tamano) {
     escribir("ventana.json", &t);
 }
 
+/// Lo que el usuario dejó elegido (lista lateral visible, tamaño de la letra).
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct Preferencias {
+    #[serde(default = "si")]
+    pub lateral: bool,
+    #[serde(default = "uno")]
+    pub zoom: f32,
+}
+
+fn si() -> bool {
+    true
+}
+
+fn uno() -> f32 {
+    1.0
+}
+
+impl Default for Preferencias {
+    fn default() -> Self {
+        Preferencias { lateral: true, zoom: 1.0 }
+    }
+}
+
+pub fn preferencias() -> Preferencias {
+    let mut p: Preferencias = leer("preferencias.json");
+    p.zoom = p.zoom.clamp(0.7, 1.8);
+    p
+}
+
+pub fn guardar_preferencias(p: Preferencias) {
+    escribir("preferencias.json", &p);
+}
+
 /// Una nota de la carpeta, para la barra lateral.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct Item {
     pub nombre: String,
     pub ruta: String,
@@ -187,7 +313,7 @@ fn resumen(p: &Path) -> String {
             en_codigo = !en_codigo;
             continue;
         }
-        if en_codigo || linea.is_empty() || linea.starts_with('#') || linea.starts_with("---") || linea.starts_with("![") || linea.starts_with('|') {
+        if en_codigo || linea.is_empty() || linea.starts_with('#') || linea.starts_with("---") || linea.starts_with("![") || linea.starts_with('|') || linea.starts_with("$$") {
             continue;
         }
         let limpio: String = linea
@@ -195,7 +321,8 @@ fn resumen(p: &Path) -> String {
             .trim_start_matches("[ ] ")
             .trim_start_matches("[x] ")
             .trim_start_matches("[X] ")
-            .replace(['*', '`', '_', '='], "");
+            .replace("==", "")
+            .replace(['*', '`', '_'], "");
         return limpio.chars().take(90).collect();
     }
     String::new()
@@ -234,7 +361,7 @@ impl Nota {
         if nueva.exists() && !nueva.to_string_lossy().eq_ignore_ascii_case(&self.ruta.to_string_lossy()) {
             return Err(format!("Ya hay una nota llamada «{n}»."));
         }
-        std::fs::rename(&self.ruta, &nueva).map_err(|e| e.to_string())?;
+        mover(&self.ruta, &nueva, false).map_err(|e| e.to_string())?;
         self.ruta = nueva;
         Ok(())
     }
@@ -256,6 +383,44 @@ use std::os::windows::ffi::OsStrExt as _;
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn respeta_ansi_y_utf16() {
+        let dir = std::env::temp_dir().join(format!("apunte-cod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ansi = dir.join("ansi.md");
+        std::fs::write(&ansi, b"canci\xf3n \x80 \x81\r\n").unwrap();
+        let (mut n, t) = Nota::abrir(&ansi).unwrap();
+        assert_eq!(t, "canción € \u{81}\n");
+        n.guardar(&t).unwrap();
+        assert_eq!(std::fs::read(&ansi).unwrap(), b"canci\xf3n \x80 \x81\r\n");
+        assert!(n.guardar("日本").is_err());
+        assert_eq!(std::fs::read(&ansi).unwrap(), b"canci\xf3n \x80 \x81\r\n");
+        let u = dir.join("u16.md");
+        let orig: Vec<u8> = [0xFF, 0xFE].into_iter().chain("ñ 😀\r\n".encode_utf16().flat_map(|x| x.to_le_bytes())).collect();
+        std::fs::write(&u, &orig).unwrap();
+        let (mut n, t) = Nota::abrir(&u).unwrap();
+        assert_eq!(t, "ñ 😀\n");
+        n.guardar(&t).unwrap();
+        assert_eq!(std::fs::read(&u).unwrap(), orig);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guarda_aparte_el_cambio_externo() {
+        let dir = std::env::temp_dir().join(format!("apunte-conf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = dir.join("c.md");
+        std::fs::write(&r, "uno").unwrap();
+        let (mut n, _) = Nota::abrir(&r).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&r, "de fuera").unwrap();
+        n.guardar("mío").unwrap();
+        assert_eq!(std::fs::read_to_string(&r).unwrap(), "mío");
+        let copia = n.conflicto.clone().unwrap();
+        assert_eq!(std::fs::read_to_string(&copia).unwrap(), "de fuera");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn respeta_crlf_y_bom() {
