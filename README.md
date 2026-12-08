@@ -29,7 +29,8 @@ formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 1
 - **HTML sencillo**, como el de los README: `<p align="center">`, `<img width>`, `<h1>`, `<br>`, `<b>`, `<kbd>`,
   enlaces… Se dibuja sin navegador; al poner el cursor encima ves el HTML para editarlo.
 - **Lista de notas** de la carpeta, la más reciente primero, con fecha y un adelanto; buscador; clic derecho para
-  cambiar el nombre, mostrar en el Explorador o mover a la papelera de reciclaje.
+  cambiar el nombre, mostrar en el Explorador o mover a la papelera de reciclaje. La «×» de cada nota la **quita de
+  la lista** sin borrarla (vuelve sola si la abres otra vez, o desde «Ocultas» al pie de la lista).
 - **Esconder en el borde** (separador): la ventana se guarda como una pestaña en el borde derecho de la pantalla;
   al pasar el ratón asoma y con un clic vuelve. Varias notas escondidas se apilan. En **Ajustes** (engranaje o
   Ctrl + ,) eliges el estilo de las etiquetas (píldora con la inicial, cristal teñido o línea que se abre en

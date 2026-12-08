@@ -13,7 +13,7 @@ use crate::sistema::{self, ancho, portapapeles};
 use crate::taller::{self, Recurso, Taller};
 use crate::tema::{con_alfa, Tema};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -48,6 +48,10 @@ enum Zona {
     Nueva,
     Buscar,
     Item(usize),
+    /// La «×» de una nota de la lista (o el botón para devolverla, en la vista de ocultas).
+    OcultarItem(usize),
+    /// «Ocultas (N)» / volver a la lista.
+    VerOcultas,
     Titulo,
     Esquema,
     Ajustes,
@@ -195,6 +199,10 @@ pub struct App {
     barra_res: Option<BarraRes>,
     /// Botones de la barra que quedaron en el menú «⋯».
     en_mas: Vec<Zona>,
+    /// Notas quitadas de la lista (claves de `nota::clave`).
+    ocultas: HashSet<String>,
+    /// La lista muestra las ocultas (para devolverlas).
+    ver_ocultas: bool,
     /// El menú «⋯» está abierto.
     menu_mas: bool,
     /// La tecla N abrió la nota: su WM_CHAR («n») no se escribe.
@@ -382,6 +390,8 @@ pub fn correr(ruta: Option<PathBuf>) {
             resaltes: Vec::new(),
             barra_res: None,
             en_mas: Vec::new(),
+            ocultas: nota::ocultas(),
+            ver_ocultas: false,
             menu_mas: false,
             tragar_char: false,
             ultimo_color: 0,
@@ -572,7 +582,10 @@ unsafe extern "system" fn procedimiento(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             Some(0)
         }
         WM_MOUSELEAVE => {
-            con_app(|a| a.salir_raton());
+            // FOLIO_PRUEBA_RATON: las pruebas mueven un ratón simulado mientras el real está fuera de la ventana.
+            if std::env::var_os("FOLIO_PRUEBA_RATON").is_none() {
+                con_app(|a| a.salir_raton());
+            }
             Some(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
@@ -771,13 +784,34 @@ impl App {
 
     fn refrescar_lista(&mut self) {
         self.items = nota::listar(&self.carpeta);
+        self.ocultas = nota::ocultas();
+    }
+
+    fn oculta(&self, i: usize) -> bool {
+        self.ocultas.contains(&nota::clave(Path::new(&self.items[i].ruta)))
+    }
+
+    /// Cuántas notas de esta carpeta están quitadas de la lista.
+    fn cuantas_ocultas(&self) -> usize {
+        (0..self.items.len()).filter(|&i| self.oculta(i)).count()
     }
 
     fn items_visibles(&self) -> Vec<usize> {
         let q = self.busqueda.trim().to_lowercase();
         (0..self.items.len())
+            .filter(|&i| self.oculta(i) == self.ver_ocultas)
             .filter(|&i| q.is_empty() || self.items[i].nombre.to_lowercase().contains(&q) || self.items[i].resumen.to_lowercase().contains(&q))
             .collect()
+    }
+
+    /// Quita una nota de la lista (sin borrarla) o la devuelve.
+    fn ocultar_nota(&mut self, ruta: &Path, si: bool) {
+        nota::ocultar(ruta, si);
+        self.ocultas = nota::ocultas();
+        if self.ver_ocultas && self.cuantas_ocultas() == 0 {
+            self.ver_ocultas = false;
+        }
+        self.repintar();
     }
 
     /// Guarda; si no se puede, deja una copia en la carpeta de datos para no perder nada.
@@ -824,6 +858,11 @@ impl App {
         match Nota::abrir(ruta) {
             Ok((n, texto)) => {
                 self.carpeta = n.carpeta().to_path_buf();
+                // Abrirla (salvo desde la vista de ocultas) es volver a usarla: vuelve a la lista.
+                if !self.ver_ocultas && nota::ocultas().contains(&nota::clave(&n.ruta)) {
+                    nota::ocultar(&n.ruta, false);
+                    self.ocultas = nota::ocultas();
+                }
                 nota::recordar(&n.ruta);
                 self.nota = Some(n);
                 self.ed = Editor::nuevo(texto);
@@ -1272,7 +1311,7 @@ impl App {
         // Ayuda del botón.
         if self.ayuda {
             if let Some((r, z)) = self.sobre.and_then(|z| self.zonas.iter().rev().find(|(_, zz)| *zz == z).copied()) {
-                if let Some(txt) = texto_ayuda(z, self.lectura, self.fijada) {
+                if let Some(txt) = texto_ayuda(z, self.lectura, self.fijada, self.ver_ocultas) {
                     let b = self.le.etiqueta(txt, (12.0 * e).round(), 400, Fam::Sans, 0.0);
                     let tw = letras::ancho(&b) + 16.0 * e;
                     let th = (26.0 * e).round();
@@ -1425,6 +1464,22 @@ impl App {
         // Notas de la carpeta.
         let ly0 = by + bhh + 10.0 * e;
         let fila = (FILA * e).round();
+        // Pie: «Ocultas (N)» o, viéndolas, volver a la lista.
+        let n_ocultas = self.cuantas_ocultas();
+        let pie = if n_ocultas > 0 || self.ver_ocultas { (36.0 * e).round() } else { 0.0 };
+        let h = h - pie;
+        if pie > 0.0 {
+            let r = R { x: 8.0 * e, y: h + 2.0 * e, w: lw - 16.0 * e, h: pie - 8.0 * e };
+            pincel::rect(&mut self.lienzo, 0.0, h, lw - e.round().max(1.0), e.round().max(1.0), 0.0, t.borde);
+            if self.sobre == Some(Zona::VerOcultas) {
+                pincel::rect(&mut self.lienzo, r.x, r.y, r.w, r.h, 7.0 * e, t.superficie);
+            }
+            let (glifo, txt) = if self.ver_ocultas { ('\u{E72B}', "Volver a la lista".to_string()) } else { ('\u{ED1A}', format!("Ocultas ({n_ocultas})")) };
+            self.icono(glifo, R { x: r.x + 2.0 * e, y: r.y, w: 26.0 * e, h: r.h }, 12.0, t.tenue);
+            let b = self.le.etiqueta(&txt, (12.5 * e).round(), 400, Fam::Sans, r.w - 36.0 * e);
+            self.le.pintar(&mut self.lienzo, &b, r.x + 30.0 * e, (r.y + (r.h - b.metrics().line_height) / 2.0).round(), t.suave, Recorte::de(0.0, 0.0, w, self.h as f32));
+            self.zonas.push((r, Zona::VerOcultas));
+        }
         let vis = self.items_visibles();
         // Un título largo sigue en un segundo renglón (y la fila crece).
         let tam_t = (13.5 * e).round();
@@ -1448,7 +1503,7 @@ impl App {
         let actual = self.nota.as_ref().map(|n| n.ruta.to_string_lossy().into_owned());
         let ahora = ahora_local();
         if vis.is_empty() {
-            let txt = if self.busqueda.is_empty() { "No hay notas en esta carpeta" } else { "Nada coincide" };
+            let txt = if !self.busqueda.is_empty() { "Nada coincide" } else if self.ver_ocultas { "No hay notas ocultas" } else if n_ocultas > 0 { "Todas las notas están ocultas" } else { "No hay notas en esta carpeta" };
             let b = self.le.etiqueta(txt, (12.5 * e).round(), 400, Fam::Sans, lw - 24.0 * e);
             let bw2 = letras::ancho(&b);
             self.le.pintar(&mut self.lienzo, &b, (lw - bw2) / 2.0, ly0 + 20.0 * e, t.tenue, rec);
@@ -1469,7 +1524,7 @@ impl App {
             let r = R { x: 8.0 * e, y, w: lw - 16.0 * e, h: alto - 2.0 * e };
             let es_actual = actual.as_deref() == Some(it.ruta.as_str());
             let k = self.rutas_zona.len();
-            let fondo = if es_actual { t.acento_suave } else if self.sobre == Some(Zona::Item(k)) { t.superficie } else { [0, 0, 0, 0] };
+            let fondo = if es_actual { t.acento_suave } else if matches!(self.sobre, Some(Zona::Item(j)) | Some(Zona::OcultarItem(j)) if j == k) { t.superficie } else { [0, 0, 0, 0] };
             if fondo[3] > 0 {
                 let yy = r.y.max(ly0);
                 pincel::rect(&mut self.lienzo, r.x, yy, r.w, r.h - (yy - r.y), 8.0 * e, fondo);
@@ -1491,6 +1546,23 @@ impl App {
             }
             let rz = R { x: r.x, y: r.y.max(ly0), w: r.w, h: (r.y + r.h - r.y.max(ly0)).max(0.0) };
             self.zonas.push((rz, Zona::Item(k)));
+            // Al pasar el ratón: «×» para quitarla de la lista (o, viendo las ocultas, para devolverla).
+            if matches!(self.sobre, Some(Zona::Item(j)) | Some(Zona::OcultarItem(j)) if j == k) {
+                let d = (26.0 * e).round();
+                let rb = R { x: r.x + r.w - d - 5.0 * e, y: r.y + 6.0 * e, w: d, h: d };
+                if rb.y >= ly0 && rb.y + rb.h <= h {
+                    let base = if es_actual { t.acento_suave } else { t.superficie };
+                    let fondo_b = if self.sobre == Some(Zona::OcultarItem(k)) { t.superficie2 } else { base };
+                    pincel::rect(&mut self.lienzo, rb.x - 4.0 * e, rb.y, rb.w + 4.0 * e, rb.h, 7.0 * e, if es_actual { t.lateral } else { base });
+                    if es_actual {
+                        pincel::rect(&mut self.lienzo, rb.x - 4.0 * e, rb.y, rb.w + 4.0 * e, rb.h, 7.0 * e, t.acento_suave);
+                    }
+                    pincel::rect(&mut self.lienzo, rb.x, rb.y, rb.w, rb.h, 7.0 * e, fondo_b);
+                    let glifo = if self.ver_ocultas { '\u{E7A7}' } else { '\u{E711}' };
+                    self.icono(glifo, rb, 10.0, if self.sobre == Some(Zona::OcultarItem(k)) { t.texto } else { t.suave });
+                    self.zonas.push((rb, Zona::OcultarItem(k)));
+                }
+            }
             self.rutas_zona.push(PathBuf::from(&it.ruta));
         }
     }
@@ -1588,7 +1660,7 @@ impl App {
             self.ayuda = false;
             unsafe {
                 KillTimer(self.hwnd, T_AYUDA);
-                if z.is_some_and(|z| texto_ayuda(z, self.lectura, self.fijada).is_some()) {
+                if z.is_some_and(|z| texto_ayuda(z, self.lectura, self.fijada, self.ver_ocultas).is_some()) {
                     SetTimer(self.hwnd, T_AYUDA, 650, None);
                 }
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
@@ -1762,6 +1834,16 @@ impl App {
             }
             Zona::Esquema => self.menu_esquema(),
             Zona::Mas => self.menu_mas(),
+            Zona::OcultarItem(k) => {
+                if let Some(ruta) = self.rutas_zona.get(k).cloned() {
+                    let si = !self.ver_ocultas;
+                    self.ocultar_nota(&ruta, si);
+                }
+            }
+            Zona::VerOcultas => {
+                self.ver_ocultas = !self.ver_ocultas;
+                self.scroll_lat = 0.0;
+            }
             Zona::OpcionMas(k) => {
                 self.menu_mas = false;
                 let id = match self.en_mas.get(k as usize) {
@@ -1844,7 +1926,8 @@ impl App {
         match self.zona_en(x, y) {
             Some(Zona::Item(i)) => {
                 let Some(ruta) = self.rutas_zona.get(i).cloned() else { return };
-                let opciones = vec![(1, "Abrir".into(), true), (2, "Cambiar nombre".into(), true), (3, "Mostrar en la carpeta".into(), true), (0, String::new(), true), (4, "Mover a la papelera".into(), true)];
+                let quitar = if self.ver_ocultas { "Volver a mostrar en la lista" } else { "Quitar de la lista (no se borra)" };
+                let opciones = vec![(1, "Abrir".into(), true), (2, "Cambiar nombre".into(), true), (3, "Mostrar en la carpeta".into(), true), (5, quitar.into(), true), (0, String::new(), true), (4, "Mover a la papelera".into(), true)];
                 self.pendientes.push(Orden::Menu { tipo: Menu::Nota(ruta), opciones, x: pt.x, y: pt.y });
             }
             Some(Zona::Editor) => {
@@ -1918,6 +2001,10 @@ impl App {
                     self.empezar_renombrar();
                 }
                 3 => self.pendientes.push(Orden::MostrarEnCarpeta(ruta)),
+                5 => {
+                    let si = !self.ver_ocultas;
+                    self.ocultar_nota(&ruta, si);
+                }
                 4 => {
                     if self.nota.as_ref().is_some_and(|n| n.ruta == ruta) {
                         self.guardar();
@@ -3573,13 +3660,15 @@ fn posicionar_ime(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
-fn texto_ayuda(z: Zona, lectura: bool, fijada: bool) -> Option<&'static str> {
+fn texto_ayuda(z: Zona, lectura: bool, fijada: bool, ver_ocultas: bool) -> Option<&'static str> {
     Some(match z {
         Zona::Lateral => "Lista de notas (Ctrl+L)",
         Zona::Nueva => "Nueva nota (Ctrl+N)",
         Zona::Esquema => "Ir a un título (Ctrl+Mayús+O)",
         Zona::Ajustes => "Ajustes (Ctrl+,)",
         Zona::Mas => "Más opciones",
+        Zona::OcultarItem(_) if ver_ocultas => "Volver a mostrar en la lista",
+        Zona::OcultarItem(_) => "Quitar de la lista (no se borra)",
         Zona::Resaltar => "Resaltar y anotar (Ctrl+R)",
         Zona::Lectura if lectura => "Volver a editar (Ctrl+E)",
         Zona::Lectura => "Modo lectura (Ctrl+E)",

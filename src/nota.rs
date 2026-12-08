@@ -205,6 +205,31 @@ fn escribir<T: Serialize>(nombre: &str, v: &T) {
 
 const MAX_RECIENTES: usize = 8;
 
+/// Clave para comparar rutas en Windows (sin distinguir mayúsculas).
+pub fn clave(ruta: &Path) -> String {
+    ruta.to_string_lossy().to_lowercase()
+}
+
+/// Las notas que el usuario quitó de la lista (el archivo sigue ahí).
+pub fn ocultas() -> std::collections::HashSet<String> {
+    let v: Vec<String> = leer("ocultas.json");
+    v.into_iter().collect()
+}
+
+/// Quita una nota de la lista (y de las recientes) o la devuelve.
+pub fn ocultar(ruta: &Path, si: bool) {
+    let mut v: Vec<String> = leer("ocultas.json");
+    let k = clave(ruta);
+    v.retain(|p| *p != k);
+    if si {
+        v.push(k);
+        let mut r: Vec<PathBuf> = leer("recientes.json");
+        r.retain(|p| p != ruta);
+        escribir("recientes.json", &r);
+    }
+    escribir("ocultas.json", &v);
+}
+
 /// Las notas abiertas hace poco que todavía existen (la más reciente primero).
 pub fn recientes() -> Vec<PathBuf> {
     let v: Vec<PathBuf> = leer("recientes.json");
