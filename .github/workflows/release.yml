@@ -1,0 +1,98 @@
+# Compila Folio para Windows. Con una etiqueta vX.Y.Z publica además la release con el .exe portátil.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Etiqueta ya existente que se quiere compilar y publicar (vacío: solo compilar la rama)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Runtime de C dentro del .exe: así no hace falta tener instalado Visual C++ (VCRUNTIME140.dll).
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      ETIQUETA: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Versión y etiqueta
+        id: version
+        run: |
+          $json = cargo metadata --no-deps --format-version 1 --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata falló" }
+          $version = (($json | ConvertFrom-Json).packages | Where-Object name -eq 'folio').version
+          if (-not $version) { throw "No se encontró la versión en Cargo.toml" }
+          if ($env:ETIQUETA -and $env:ETIQUETA -ne "v$version") {
+            throw "La etiqueta $env:ETIQUETA no coincide con la versión de Cargo.toml ($version)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # Todas las pruebas: solo usan texto, la carpeta temporal y las fuentes de fórmulas incluidas en el programa.
+      - name: Pruebas
+        run: cargo test --locked
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Preparar archivos
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $nombre = "Folio-$env:VERSION-x64.exe"
+          $exe = Join-Path dist $nombre
+          Copy-Item target/release/folio.exe $exe
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe))
+          if ([Text.Encoding]::Latin1.GetString($bytes).Contains('VCRUNTIME140.dll')) {
+            Write-Output "::warning::El .exe parece depender de VCRUNTIME140.dll"
+          }
+          $suma = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$suma  $nombre`n")
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folio-${{ steps.version.outputs.version }}-x64
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publicar release
+        if: env.ETIQUETA != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $archivos = @("dist/Folio-$env:VERSION-x64.exe", "dist/SHA256SUMS.txt")
+          gh release view $env:ETIQUETA --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:ETIQUETA @archivos --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $env:ETIQUETA @archivos --verify-tag --generate-notes --title "Folio $env:VERSION" --repo $env:GITHUB_REPOSITORY
+          }
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo publicar la release" }

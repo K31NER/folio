@@ -1,107 +1,187 @@
 <p align="center">
-  <img src="assets/icono.png" width="112" alt="Logo de Folio">
+  <img src="assets/icono.png" width="112" alt="Folio logo">
 </p>
 
 <h1 align="center">Folio</h1>
 
-<p align="center">Notas Markdown nativas para Windows: ligeras, al instante y editables sobre lo formateado.</p>
+<p align="center">Native Markdown notes for Windows: light, instant, and editable right on the formatted text.</p>
 
-Lector y editor de notas **Markdown** para Windows, al estilo de Notas de macOS: una ventana de un cuarto de
-pantalla, con la lista de notas de la carpeta a un lado y la nota al otro. Se edita **directamente sobre el texto
-formateado** y se guarda solo. Es 100 % nativo: cada ventana gasta **entre 5 y 12 MB** de memoria propia.
+<p align="center"><b>English</b> · <a href="README.es.md">Español</a></p>
 
-![Folio](docs/captura.png)
+<p align="center">
+  <a href="https://github.com/K31NER/folio/releases/latest"><img src="https://img.shields.io/github/v/release/K31NER/folio?style=flat&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat" alt="MIT license"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat" alt="Platform: Windows x64"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/made%20with-Rust-CE422B?style=flat&logo=rust&logoColor=white" alt="Made with Rust"></a>
+</p>
 
-## Qué hace
+A **Markdown** note reader and editor for Windows, in the style of macOS Notes: a compact window with the folder's notes
+on one side and the open note on the other. You edit **directly on the formatted text** and it saves itself. It is
+100% native, written in Rust and drawn without a browser: each window uses **between 5 and 12 MB** of its own memory.
 
-- **Edición sobre lo formateado** (como Obsidian): el bloque donde está el cursor muestra sus marcas (`#`, `-`,
-  `**`…) atenuadas y el resto se ve terminado. Con **Ctrl + /** ves todo el Markdown tal cual.
-- **Respeta tu archivo**: se edita el texto original, así que lo que no tocaste queda byte a byte como estaba
-  (saltos de línea de Windows y BOM incluidos). Abrir una nota no la modifica.
-- **Guardado automático** a los 0,7 s de dejar de escribir, al cambiar de nota y al cerrar. Se escribe en un archivo
-  temporal y luego se cambia por el original, así una nota nunca queda a medias.
-- **Diagramas Mermaid** dibujados en Rust (flujo, secuencia, estados, Gantt, torta, clases, entidad-relación,
-  mapa mental, línea de tiempo, recorrido, git), tablas, tareas con casillas que se marcan con un clic, listas que
-  continúan solas, código con colores y `==resaltado==`.
-- **Fórmulas** LaTeX: `$…$` dentro del texto y bloques `$$…$$`, con la calidad de KaTeX. Al poner el cursor en un
-  bloque ves el LaTeX y la fórmula debajo, al día mientras escribes; si algo está mal escrito se ve en rojo.
-- **Imágenes**: las relativas a la nota se muestran; las que pegas o arrastras se guardan en `imagenes/` junto a la nota.
-- **HTML sencillo**, como el de los README: `<p align="center">`, `<img width>`, `<h1>`, `<br>`, `<b>`, `<kbd>`,
-  enlaces… Se dibuja sin navegador; al poner el cursor encima ves el HTML para editarlo.
-- **Lista de notas** de la carpeta, la más reciente primero, con fecha y un adelanto; buscador; clic derecho para
-  cambiar el nombre, mostrar en el Explorador o mover a la papelera de reciclaje. La «×» de cada nota la **quita de
-  la lista** sin borrarla (vuelve sola si la abres otra vez, o desde «Ocultas» al pie de la lista).
-- **Esconder en el borde** (separador): la ventana se guarda como una pestaña en el borde derecho de la pantalla;
-  al pasar el ratón asoma y con un clic vuelve. Varias notas escondidas se apilan. En **Ajustes** (engranaje o
-  Ctrl + ,) eliges el estilo de las etiquetas (píldora con la inicial, cristal teñido o línea que se abre en
-  tarjeta) y cuánto se ven; cada nota puede tener su color (clic derecho en la etiqueta).
-- **Modo resaltar** (Ctrl + R, junto al candado): como marcar un libro. El texto no se edita; seleccionas y eliges
-  uno de cinco colores (o 1–5), y con **N** dejas una nota que se ve al pasar el ratón. La lista lateral pasa a ser
-  *Resaltados de esta nota*, con buscador (en el texto y en las notas) y filtro por color; un clic salta al
-  resaltado. Todo queda dentro del mismo .md, legible en cualquier otro programa:
-  `==razón de cambio==<!--folio verde: es el límite del cociente-->` (el comentario no se ve en GitHub ni en
-  Obsidian). Ctrl + Z deshace un resaltado o una nota.
-- **Ancho del texto** en Ajustes: cómodo para leer, amplio o toda la ventana (para pantalla completa).
-- **Fijar encima** de las demás ventanas y **modo lectura** (candado: no se puede editar por error; los enlaces se
-  abren con un clic).
-- Si otro programa cambia el archivo, se actualiza al volver a la ventana.
-- Sigue el tema claro u oscuro de Windows. Sin archivo, abre la última nota.
+The interface is currently in Spanish only; button and menu names are given below in parentheses.
 
-## Atajos
+<p align="center">
+  <img src="docs/captura.png" width="760" alt="Folio in dark mode: the note list on the left and a formatted note with an image on the right">
+</p>
 
-| Atajo | Qué hace |
+## Features
+
+- **Edit on the formatted text** (like Obsidian): the block under the cursor shows its marks (`#`, `-`, `**`…) dimmed,
+  and everything else looks finished. **Ctrl + /** shows the raw Markdown.
+- **Respects your file**: you edit the original text, so whatever you didn't touch stays byte for byte as it was,
+  including Windows line endings and BOM. Opening a note doesn't modify it.
+- **Autosave** 0.7 s after you stop typing, when you switch notes and on close. It writes to a temporary file and then
+  swaps it for the original, so a note is never left half-written.
+- **Mermaid diagrams** drawn in Rust: flowchart, sequence, state, Gantt, pie, class, entity relationship, mind map,
+  timeline, journey and git.
+- **LaTeX formulas**: `$…$` inside the text and `$$…$$` blocks, with KaTeX quality. Put the cursor in a block to see the
+  LaTeX with the formula below it, updated as you type; mistakes show up in red.
+- **Tables, tasks and code**: checkboxes you tick with a click, lists that continue on their own, syntax colors and
+  `==highlighting==`.
+- **Images**: images relative to the note are displayed; the ones you paste or drag in are saved to `imagenes/` next to
+  the note.
+- **Simple HTML**, like the kind found in READMEs: `<p align="center">`, `<img width>`, `<h1>`, `<br>`, `<b>`, `<kbd>`,
+  links… It is drawn without a browser; put the cursor on it to see and edit the HTML.
+- **Note list** for the folder, most recent first, with date and preview, plus a search box. Right-click to rename, show
+  in Explorer or move to the Recycle Bin. The “×” on each note **removes it from the list** without deleting it: it comes
+  back when you open it again, or from *Hidden* (“Ocultas”) at the bottom of the list.
+- **Hide at the edge**: the window tucks away as a tab on the right edge of the screen. It peeks out when you hover over
+  it and comes back with a click. Several hidden notes stack up.
+  - In *Settings* (“Ajustes”, the gear or Ctrl + ,) you choose the tab style: a pill with the initial (“Píldora”), tinted
+    glass (“Cristal”) or a line that opens into a card (“Línea que se abre”), and how much of it shows.
+  - Each note can have its own color: right-click its tab.
+- **[Highlight mode](#highlight-mode)** with five colors, notes and a searchable list.
+- **Text width** in Settings: comfortable for reading (“Cómodo”), wide (“Amplio”) or the whole window (“Toda la ventana”).
+- **Pin on top** of other windows, and **read mode** (the padlock): no accidental edits, and links open with one click.
+- If another program changes the file, Folio refreshes it when you return to the window.
+- Follows the Windows light or dark theme, or stays on the one you pick. Opened without a file, it shows your last note.
+
+| Mermaid diagrams | LaTeX formulas |
 |---|---|
-| Ctrl + N | Nota nueva en la carpeta |
-| Ctrl + O | Abrir otra nota |
-| Ctrl + S | Guardar ya (igual se guarda solo) |
-| Ctrl + / | Formateado ↔ Markdown |
-| Ctrl + E | Modo lectura |
-| Ctrl + R | Modo resaltar (1–5 color, N nota, Supr quitar) |
-| Ctrl + H | Esconder en el borde |
-| Ctrl + L | Mostrar u ocultar la lista |
-| Ctrl + F | Buscar en la lista |
-| Ctrl + Mayús + O | Esquema de títulos |
-| Ctrl + , | Ajustes |
-| Ctrl + B / I / K | Negrita / cursiva / enlace |
-| Ctrl + rueda, Ctrl + + / − / 0 | Tamaño del texto |
-| Ctrl + clic | Abrir un enlace (web en el navegador, otra nota en otra ventana) |
-| F2 o doble clic en el título | Cambiar el nombre |
+| ![A Mermaid sequence diagram drawn inside a note](docs/diagramas.png) | ![LaTeX formulas inline and in blocks](docs/formulas.png) |
 
-## Instalación
+## Install
+
+1. Download `Folio-<version>-x64.exe` from the [latest release](https://github.com/K31NER/folio/releases/latest). It is a
+   single portable file, with no separate installer.
+2. Double-click it to **try it without installing**. It opens your last note or, the first time, the list of notes in your
+   Documents folder. Nothing is registered in Windows; it only keeps its settings in `%APPDATA%\Folio`.
+3. To **install it** and open your `.md` files with a double click, run it once from PowerShell with `--instalar`. If you
+   downloaded another version or use another folder, adjust the path:
+
+   ```powershell
+   & "$env:USERPROFILE\Downloads\Folio-0.2.0-x64.exe" --instalar
+   ```
+
+4. The Windows default apps page opens. Choose Folio for `.md` there: Windows doesn't let a program make itself the
+   default.
+
+> [!NOTE]
+> The `.exe` is not code-signed, so Windows SmartScreen may warn you the first time. If you trust the download, choose
+> **More info → Run anyway**. Each release includes `SHA256SUMS.txt`, which you can compare with
+> `Get-FileHash <file>`.
+
+`--instalar` copies the program to `%LOCALAPPDATA%\Programs\Folio` (no administrator rights needed), registers it for
+`.md` and `.markdown`, and adds a Start menu shortcut. Once installed, you can delete the downloaded file. To **update**,
+close Folio and repeat step 3 with the new version.
+
+To **uninstall**, this command removes the registration and the shortcut:
 
 ```powershell
+& "$env:LOCALAPPDATA\Programs\Folio\Folio.exe" --desinstalar
+```
+
+Then delete `%LOCALAPPDATA%\Programs\Folio` and, if you don't want to keep your settings, `%APPDATA%\Folio`. Check
+`%APPDATA%\Folio\recuperadas` first: it may hold [recovered notes](#if-something-goes-wrong). Your other notes stay where
+they are.
+
+### Build from source
+
+You need [Rust](https://rustup.rs) 1.95 or later with the MSVC build tools:
+
+```powershell
+git clone https://github.com/K31NER/folio.git
+cd folio
 cargo build --release
 .\target\release\folio.exe --instalar
 ```
 
-Se copia a `%LOCALAPPDATA%\Programs\Folio` (no pide administrador), se registra para abrir `.md` y `.markdown`,
-pone un acceso en el menú Inicio y abre la página de Windows para elegirlo como **app predeterminada** (Windows no
-deja que un programa se ponga solo como predeterminado: ahí eliges Folio para `.md`).
+## Shortcuts
 
-`Folio.exe --desinstalar` quita el registro y el acceso.
+| Shortcut | What it does |
+|---|---|
+| Ctrl + N | New note in the folder |
+| Ctrl + O | Open another note |
+| Ctrl + S | Save now (it saves itself anyway) |
+| Ctrl + W | Close the window |
+| Ctrl + / | Formatted ↔ Markdown |
+| Ctrl + E | Read mode |
+| Ctrl + R | Highlight mode (1–5 color, N note, Delete to remove) |
+| Ctrl + H | Hide at the edge |
+| Ctrl + L | Show or hide the list |
+| Ctrl + F | Search the list |
+| Ctrl + Shift + O | Heading outline |
+| Ctrl + , | Settings |
+| Ctrl + B / I / K | Bold / italic / link |
+| Ctrl + Z / Y | Undo / redo |
+| Ctrl + wheel, Ctrl + + / − / 0 | Text size |
+| Ctrl + click | Open a link (websites in the browser, another note in the same window) |
+| F2 or double-click the title | Rename |
 
-## Cómo está hecho
+The [`ejemplos`](ejemplos) folder has sample notes, in Spanish, with diagrams, formulas and tasks to try all this.
 
-- Ventana **Win32** propia (sin marco, con esquinas redondeadas y sombra de Windows 11) dibujada por software con
-  [tiny-skia](https://github.com/linebender/tiny-skia); el texto lo acomoda
-  [cosmic-text](https://github.com/pop-os/cosmic-text) con las fuentes de Windows (Segoe UI, Cascadia Mono).
-- El Markdown se lee con [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) por bloques; cada bloque
-  guarda un mapa entre lo que se ve y los bytes del archivo, y así se edita sobre lo formateado.
-- Los diagramas los convierte a SVG [merman](https://crates.io/crates/merman) (Mermaid escrito en Rust) y los dibuja
-  [resvg](https://github.com/linebender/resvg), en un hilo aparte para no trabar la escritura.
-- Las fórmulas las dibuja [RaTeX](https://github.com/erweixin/RaTeX) (KaTeX reescrito en Rust, con sus fuentes
-  dentro del `.exe`): unos 2 ms cada una. Las de una línea ocupan un hueco del ancho justo en el texto y se pintan
-  encima, alineadas con la línea base.
+## Highlight mode
 
-![Fórmulas](docs/formulas.png)
-- Memoria (versión optimizada, medida con las notas de ejemplo): 5 MB propios con una lista de compras, 9 MB con
-  imagen y diagrama, 12 MB con seis diagramas (19–32 MB contando las bibliotecas de Windows compartidas). Escondida
-  en el borde baja todavía más. Abre en unos 0,1 s. El `.exe` pesa 28 MB y no necesita nada más.
-- Si el archivo no es UTF-8 (ANSI o UTF-16 del Bloc de notas) se guarda en la misma codificación. Si guardar falla,
-  lo escrito queda en `%APPDATA%\Folio
-ecuperadas`; si otro programa cambió la nota mientras la editabas, su
-  versión queda al lado como «nombre (cambio externo).md».
+**Ctrl + R**, or the button next to the padlock, works like marking up a book. The text can't be edited: you select and
+pick one of five colors (or press 1–5), and **N** leaves a note that shows when you hover over it.
 
-![Diagrama en edición](docs/diagramas.png)
+The side list then shows this note's highlights, with a search box (covering both text and notes) and a color filter; one
+click jumps to the highlight. Ctrl + Z undoes a highlight or a note.
 
-Pruebas: `cargo test`.
+Everything stays inside the same `.md`, readable in any other program:
+
+```markdown
+==rate of change==<!--folio verde: it is the limit of the quotient-->
+```
+
+The comment is not visible on GitHub or in Obsidian. The color names in the file are `amarillo`, `verde`, `rosa`, `azul`
+and `naranja` (yellow, green, pink, blue and orange).
+
+## If something goes wrong
+
+- If saving fails, what you wrote is kept in `%APPDATA%\Folio\recuperadas`.
+- If another program changed the note while you were editing it, your version is saved and the other one is left beside it
+  as `name (cambio externo).md`.
+- If the file isn't UTF-8 (ANSI or UTF-16 from Notepad), it is saved in the same encoding.
+
+## How it's built
+
+- Its own **Win32** window (frameless, with Windows 11 rounded corners and shadow), software-rendered with
+  [tiny-skia](https://github.com/linebender/tiny-skia). Text is laid out by
+  [cosmic-text](https://github.com/pop-os/cosmic-text) with the Windows fonts (Segoe UI, Cascadia Mono).
+- Markdown is read block by block with [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark). Each block
+  keeps a map between what you see and the bytes in the file, which is what makes editing on the formatted text possible.
+- [merman](https://crates.io/crates/merman) (Mermaid written in Rust) turns diagrams into SVG and
+  [resvg](https://github.com/linebender/resvg) draws them, on a separate thread so typing never stalls.
+- [RaTeX](https://github.com/erweixin/RaTeX) (KaTeX rewritten in Rust, with its fonts inside the `.exe`) draws formulas in
+  about 2 ms each. Inline ones take up a gap of the exact width in the text and are painted on top, aligned with the
+  baseline.
+- **Memory** (optimized build, measured with the sample notes): 5 MB of its own with a shopping list, 9 MB with an image
+  and a diagram, 12 MB with six diagrams (19–32 MB counting shared Windows libraries). Hidden at the edge it drops further.
+- It opens in about 0.1 s. The `.exe` is about 29 MB and needs nothing else.
+
+| File in `src` | Contents |
+|---|---|
+| `ventana.rs`, `separador.rs` | The window, and the tab at the edge of the screen |
+| `doc.rs`, `html.rs`, `resaltes.rs` | Reading Markdown, simple HTML and highlights |
+| `editor.rs`, `nota.rs` | Editing the text; opening, saving and listing notes |
+| `disposicion.rs`, `letras.rs`, `pincel.rs`, `tema.rs` | Layout, text, drawing and colors |
+| `taller.rs`, `formula.rs` | Images and diagrams in the background, and formulas |
+| `instalar.rs`, `sistema.rs` | `--instalar`, `--desinstalar` and Windows integration |
+
+Run the tests with `cargo test`.
+
+## License
+
+[MIT](LICENSE). The libraries it includes keep their own licenses.
