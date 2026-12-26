@@ -25,6 +25,16 @@ La interfaz está por ahora solo en español.
   <img src="docs/captura.png" width="760" alt="Folio en modo oscuro: la lista de notas a la izquierda y una nota formateada con una imagen a la derecha">
 </p>
 
+## Tus notas, guardadas en el borde de la pantalla
+
+Pulsa **Ctrl + H** y la nota se esconde: queda una pestaña pequeña en el borde derecho de la pantalla, como un separador
+de libro. Pasa el ratón por encima para ver qué nota es y haz clic para traerla de vuelta. Puedes esconder todas las que
+quieras: se apilan, cada una con su color.
+
+<p align="center">
+  <img src="docs/separador.png" width="860" alt="Los tres estilos de pestaña en el borde derecho de la pantalla, con cuatro notas escondidas en cada uno: la que está bajo el ratón sale entera y muestra su nombre">
+</p>
+
 ## Qué hace
 
 - **Edición sobre lo formateado** (como Obsidian): el bloque donde está el cursor muestra sus marcas (`#`, `-`, `**`…)

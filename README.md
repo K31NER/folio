@@ -25,6 +25,16 @@ The interface is currently in Spanish only; button and menu names are given belo
   <img src="docs/captura.png" width="760" alt="Folio in dark mode: the note list on the left and a formatted note with an image on the right">
 </p>
 
+## Your notes, tucked at the edge of the screen
+
+Press **Ctrl + H** and the note slides away, leaving a small tab on the right edge of the screen, like a bookmark. Hover
+over it to see which note it is, and click to bring it back. Tuck away as many as you like: they stack up, each with its
+own color.
+
+<p align="center">
+  <img src="docs/separador.png" width="860" alt="The three tab styles at the right edge of the screen, with four tucked notes each: the one under the mouse slides out and shows its name">
+</p>
+
 ## Features
 
 - **Edit on the formatted text** (like Obsidian): the block under the cursor shows its marks (`#`, `-`, `**`…) dimmed,
