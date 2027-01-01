@@ -81,7 +81,7 @@ own color.
    downloaded another version or use another folder, adjust the path:
 
    ```powershell
-   & "$env:USERPROFILE\Downloads\Folio-0.2.0-x64.exe" --instalar
+   & "$env:USERPROFILE\Downloads\Folio-0.3.0-x64.exe" --instalar
    ```
 
 4. The Windows default apps page opens. Choose Folio for `.md` there: Windows doesn't let a program make itself the

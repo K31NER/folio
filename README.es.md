@@ -81,7 +81,7 @@ quieras: se apilan, cada una con su color.
    descargaste otra versión o usas otra carpeta, ajusta la ruta:
 
    ```powershell
-   & "$env:USERPROFILE\Downloads\Folio-0.2.0-x64.exe" --instalar
+   & "$env:USERPROFILE\Downloads\Folio-0.3.0-x64.exe" --instalar
    ```
 
 4. Se abre la página de aplicaciones predeterminadas de Windows. Elige ahí Folio para `.md`: Windows no deja que un
