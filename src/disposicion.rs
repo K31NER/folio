@@ -753,6 +753,14 @@ pub fn disponer(ctx: &mut Ctx, texto: &str, bloques: &[Bloque], i: usize, crudo:
                 caja.adornos.push(Adorno::Etiqueta { buf: et, x: ancho - w - pad, y: (5.0 * e).round(), color: t.tenue });
             }
         }
+        Tipo::Plano { lenguaje } => {
+            // Igual con el cursor dentro o fuera: no hay signos que esconder.
+            let b = ctx.base_mono();
+            let r = ctx.codigo_formateado(texto, bl, b, lenguaje);
+            let p = ctx.puesto(r, b, 0.0, 0.0, ancho, None, true);
+            caja.alto = p.alto;
+            caja.textos.push(p);
+        }
         Tipo::Regla => {
             if crudo {
                 let r = ctx.crudo(texto, bl, base);
@@ -1170,8 +1178,140 @@ const CLAVES: &[&str] = &[
     "implements", "unsafe", "dyn", "ref", "crate", "super", "local", "end",
 ];
 
+/// Completa con texto normal lo que no tiene color.
+fn con_huecos(s: &str, v: Vec<(Range<usize>, Clase)>) -> Vec<(Range<usize>, Clase)> {
+    let mut todo = Vec::with_capacity(v.len() * 2 + 1);
+    let mut fin = 0;
+    for (r, c) in v {
+        if r.start > fin {
+            todo.push((fin..r.start, Clase::Texto));
+        }
+        fin = r.end;
+        todo.push((r, c));
+    }
+    if fin < s.len() {
+        todo.push((fin..s.len(), Clase::Texto));
+    }
+    todo
+}
+
+/// Dónde acaba la línea en la que está `p`.
+fn fin_de_linea(s: &str, p: usize) -> usize {
+    s[p..].find('\n').map_or(s.len(), |k| p + k)
+}
+
+/// `CLAVE=valor` por línea. Un `#` solo empieza un comentario al principio o después de un espacio, así no
+/// se apaga media contraseña o la parte final de una dirección.
+fn colores_env(s: &str) -> Vec<(Range<usize>, Clase)> {
+    let blancos = |p: usize, f: usize| s[p..f].len() - s[p..f].trim_start().len();
+    let comentario = |p: usize, f: usize| {
+        let h = s[p..f].match_indices('#').find(|(k, _)| *k == 0 || s[p..p + k].ends_with([' ', '\t']));
+        h.map(|(k, _)| p + k)
+    };
+    let mut v = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let mut f = fin_de_linea(s, i);
+        let mut k = i + blancos(i, f);
+        i = f + 1;
+        if s[k..f].starts_with('#') {
+            v.push((k..f, Clase::Comentario));
+            continue;
+        }
+        let Some(igual) = s[k..f].find('=').map(|x| k + x) else { continue };
+        if s[k..igual].starts_with("export ") {
+            v.push((k..k + 6, Clase::Comentario));
+            k += 6 + blancos(k + 6, igual);
+        }
+        let clave = s[k..igual].trim_end().len();
+        if clave > 0 {
+            v.push((k..k + clave, Clase::Clave));
+        }
+        let ini = igual + 1 + blancos(igual + 1, f);
+        let comilla = s[ini..f].chars().next().filter(|c| matches!(c, '"' | '\'' | '`'));
+        if let Some(cierre) = comilla.and_then(|c| cierre(s, ini + 1, c)) {
+            v.push((ini..cierre, Clase::Cadena));
+            // Entre comillas puede ocupar varias líneas, como una clave privada.
+            f = fin_de_linea(s, cierre);
+            i = f + 1;
+            if let Some(h) = comentario(cierre, f) {
+                v.push((h..f, Clase::Comentario));
+            }
+            continue;
+        }
+        let h = comentario(ini, f);
+        let valor = s[ini..h.unwrap_or(f)].trim_end();
+        if !valor.is_empty() {
+            let numero = valor.starts_with(|c: char| c.is_ascii_digit() || c == '-') && valor.parse::<f64>().is_ok();
+            let si_no = valor.eq_ignore_ascii_case("true") || valor.eq_ignore_ascii_case("false");
+            v.push((ini..ini + valor.len(), if numero || si_no { Clase::Numero } else { Clase::Cadena }));
+        }
+        if let Some(h) = h {
+            v.push((h..f, Clase::Comentario));
+        }
+    }
+    v
+}
+
+/// Justo después de la comilla que cierra, si la hay.
+fn cierre(s: &str, desde: usize, comilla: char) -> Option<usize> {
+    let mut saltar = false;
+    for (k, c) in s[desde..].char_indices() {
+        if saltar {
+            saltar = false;
+        } else if c == '\\' && comilla == '"' {
+            saltar = true;
+        } else if c == comilla {
+            return Some(desde + k + 1);
+        }
+    }
+    None
+}
+
+/// Un patrón por línea: comentarios, `!` que vuelve a incluir y comodines.
+fn colores_ignore(s: &str) -> Vec<(Range<usize>, Clase)> {
+    let mut v = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let f = fin_de_linea(s, i);
+        if s[i..f].starts_with('#') {
+            v.push((i..f, Clase::Comentario));
+            i = f;
+        } else if s[i..f].starts_with('!') {
+            v.push((i..i + 1, Clase::Clave));
+            i += 1;
+        }
+        while i < f {
+            let resto = &s[i..f];
+            let largo = match resto.as_bytes()[0] {
+                b'\\' => {
+                    i += 1 + resto[1..].chars().next().map_or(0, char::len_utf8);
+                    continue;
+                }
+                b'*' => resto.len() - resto.trim_start_matches('*').len(),
+                b'?' => 1,
+                b'[' => resto.find(']').map_or(0, |k| k + 1),
+                _ => 0,
+            };
+            if largo > 0 {
+                v.push((i..i + largo, Clase::Numero));
+                i += largo;
+            } else {
+                i += resto.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        i = f + 1;
+    }
+    v
+}
+
 /// Colores sencillos para código: palabras clave, cadenas, números y comentarios.
 pub fn resaltado(s: &str, lenguaje: &str) -> Vec<(Range<usize>, Clase)> {
+    match lenguaje {
+        "env" | "dotenv" => return con_huecos(s, colores_env(s)),
+        "gitignore" | "dockerignore" => return con_huecos(s, colores_ignore(s)),
+        _ => {}
+    }
     let almohadilla = matches!(lenguaje, "python" | "py" | "sh" | "bash" | "shell" | "zsh" | "powershell" | "ps1" | "yaml" | "yml" | "toml" | "ruby" | "rb" | "r" | "dockerfile" | "make" | "makefile" | "conf" | "ini");
     let guiones = matches!(lenguaje, "sql" | "lua" | "haskell" | "hs");
     let sin_colores = matches!(lenguaje, "" | "text" | "txt" | "plain" | "markdown" | "md");
@@ -1254,6 +1394,48 @@ mod pruebas {
         assert_eq!(super::ruta_imagen(c, "ventas%año.png").unwrap(), c.join("ventas%año.png"));
         assert_eq!(super::ruta_imagen(c, "precio%€.png").unwrap(), c.join("precio%€.png"));
         assert_eq!(super::ruta_imagen(c, "mi%20foto.png").unwrap(), c.join("mi foto.png"));
+    }
+
+    fn clases(s: &str, lenguaje: &str) -> Vec<(String, Clase)> {
+        let v = resaltado(s, lenguaje);
+        let mut fin = 0;
+        for (r, _) in &v {
+            assert_eq!(r.start, fin, "sin huecos en {s:?}");
+            fin = r.end;
+        }
+        assert_eq!(fin, s.len(), "llega al final de {s:?}");
+        v.into_iter().filter(|x| x.1 != Clase::Texto).map(|(r, c)| (s[r].to_string(), c)).collect()
+    }
+    fn iguales(s: &str, lenguaje: &str, esperado: &[(&str, Clase)]) {
+        let e: Vec<(String, Clase)> = esperado.iter().map(|(t, c)| (t.to_string(), *c)).collect();
+        assert_eq!(clases(s, lenguaje), e, "{s:?}");
+    }
+
+    #[test]
+    fn colores_de_env() {
+        use Clase::*;
+        iguales("# nota = 1", "env", &[("# nota = 1", Comentario)]);
+        iguales("PUERTO=8000", "env", &[("PUERTO", Clave), ("8000", Numero)]);
+        iguales("  export DEBUG = true", "env", &[("export", Comentario), ("DEBUG", Clave), ("true", Numero)]);
+        // Solo es comentario si lleva un espacio delante.
+        iguales("URL=https://a.co/x#y  # nota", "env", &[("URL", Clave), ("https://a.co/x#y", Cadena), ("# nota", Comentario)]);
+        iguales("A=\"x # y\" # z", "env", &[("A", Clave), ("\"x # y\"", Cadena), ("# z", Comentario)]);
+        iguales("VACIA=\nB=ñandú", "dotenv", &[("VACIA", Clave), ("B", Clave), ("ñandú", Cadena)]);
+        // Una clave privada entre comillas ocupa varias líneas.
+        iguales("K=\"uno\n#dos\"\nB=2", "env", &[("K", Clave), ("\"uno\n#dos\"", Cadena), ("B", Clave), ("2", Numero)]);
+        // Una comilla sin cerrar no se come el resto del archivo.
+        iguales("K='mal\nB=2", "env", &[("K", Clave), ("'mal", Cadena), ("B", Clave), ("2", Numero)]);
+        iguales("sin igual\n\n", "env", &[]);
+    }
+
+    #[test]
+    fn colores_de_gitignore() {
+        use Clase::*;
+        iguales("# nota", "gitignore", &[("# nota", Comentario)]);
+        iguales("target/\nC#\n\\#no\n", "gitignore", &[]);
+        iguales("!src/**/*.rs", "gitignore", &[("!", Clave), ("**", Numero), ("*", Numero)]);
+        iguales("log[0-9]?.txt", "gitignore", &[("[0-9]", Numero), ("?", Numero)]);
+        iguales("a[b\nañ*", "gitignore", &[("*", Numero)]);
     }
 
     #[test]

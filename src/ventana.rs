@@ -779,7 +779,12 @@ impl App {
     // ───────────── Notas ─────────────
 
     fn titulo(&self) -> String {
-        self.nota.as_ref().map(|n| n.ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "Folio".into())
+        self.nota.as_ref().map(|n| nota::titulo(&n.ruta)).unwrap_or_else(|| "Folio".into())
+    }
+
+    /// Los colores con los que se lee tal cual, si la nota no es Markdown.
+    fn formato(&self) -> Option<&'static str> {
+        self.nota.as_ref().and_then(|n| doc::formato(&n.ruta))
     }
 
     fn refrescar_lista(&mut self) {
@@ -824,7 +829,7 @@ impl App {
         let Some(n) = self.nota.as_ref() else { return Ok(None) };
         let error = self.error_guardar.clone().unwrap_or_default();
         let dir = nota::carpeta_datos().join("recuperadas");
-        let base = n.ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "nota".into());
+        let base = nota::titulo(&n.ruta);
         let copia = nota::nombre_libre(&dir, &base);
         match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&copia, &self.ed.texto)) {
             Ok(()) => {
@@ -866,6 +871,7 @@ impl App {
                 nota::recordar(&n.ruta);
                 self.nota = Some(n);
                 self.ed = Editor::nuevo(texto);
+                self.ed.plano = self.formato().is_some();
                 self.sin_tocar = true;
                 self.ajustes = false;
                 self.scroll = 0.0;
@@ -950,6 +956,7 @@ impl App {
                 if let Some(t) = self.nota.as_mut().and_then(|n| n.cambio_externo()) {
                     let c = self.ed.cursor.min(t.len());
                     self.ed = Editor::nuevo(t);
+                    self.ed.plano = self.formato().is_some();
                     self.ed.mover(c, false);
                     self.version_bloques = u64::MAX;
                     self.redisponer = true;
@@ -980,6 +987,10 @@ impl App {
                     if let Some(n) = &self.nota {
                         nota::recordar(&n.ruta);
                     }
+                    // Con otro nombre puede pasar a leerse de otra forma.
+                    self.ed.plano = self.formato().is_some();
+                    self.version_bloques = u64::MAX;
+                    self.redisponer = true;
                     self.refrescar_lista();
                     self.pendientes.push(Orden::Titulo(format!("{} — Folio", self.titulo())));
                 }
@@ -1035,7 +1046,7 @@ impl App {
     /// Bloques, palabras y resaltados según el texto actual.
     fn bloques_al_dia(&mut self) {
         if self.version_bloques != self.ed.version {
-            self.bloques = doc::bloques(&self.ed.texto);
+            self.bloques = doc::partir(&self.ed.texto, self.formato());
             self.version_bloques = self.ed.version;
             self.palabras = self.ed.texto.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
             self.resaltes = resaltes::del_documento(&self.ed.texto, &self.bloques);
@@ -2295,6 +2306,8 @@ impl App {
                     self.pegar();
                     return true;
                 }
+                // Negrita, cursiva y enlace son de Markdown
+                0x42 | 0x49 | 0x4B if self.ed.plano => return true,
                 0x42 => {
                     self.ed.envolver("**");
                     true
@@ -2539,6 +2552,9 @@ impl App {
             }
             return;
         }
+        if self.ed.plano {
+            return;
+        }
         if let Some(png) = portapapeles::imagen_png(self.hwnd) {
             let dir = self.carpeta.join("imagenes");
             let _ = std::fs::create_dir_all(&dir);
@@ -2570,12 +2586,12 @@ impl App {
 
     fn soltar_archivos(&mut self, rutas: Vec<PathBuf>) {
         for r in rutas {
-            if nota::es_md(&r) {
+            if nota::es_md(&r) || doc::formato(&r).is_some() {
                 self.abrir_nota(&r);
                 return;
             }
             let ext = r.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") && self.nota.is_some() && !self.lectura {
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") && self.nota.is_some() && !self.lectura && !self.ed.plano {
                 let rel = match r.strip_prefix(&self.carpeta) {
                     Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
                     Err(_) => {

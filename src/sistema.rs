@@ -69,7 +69,7 @@ pub fn aviso(hwnd: HWND, titulo: &str, texto: &str) {
 /// Diálogo de Windows para elegir una nota.
 pub fn elegir_nota(hwnd: HWND, carpeta: Option<&Path>) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW};
-    let filtro: Vec<u16> = "Notas Markdown (*.md)\0*.md;*.markdown\0Todos los archivos\0*.*\0\0".encode_utf16().collect();
+    let filtro: Vec<u16> = "Notas Markdown (*.md)\0*.md;*.markdown\0Configuración (.env, .gitignore)\0.env*;*.env;.*ignore;*.gitignore\0Todos los archivos\0*.*\0\0".encode_utf16().collect();
     let mut nombre = vec![0u16; 4096];
     let inicial = carpeta.map(|c| ancho_os(c.as_os_str()));
     let titulo = ancho("Abrir nota");

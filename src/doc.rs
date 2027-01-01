@@ -5,6 +5,7 @@
 //! en los dos casos, cada clic cae en un byte exacto del archivo.
 
 use std::ops::Range;
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Marca {
@@ -29,6 +30,8 @@ pub enum Tipo {
     Html,
     /// Encabezado YAML entre «---» al principio del archivo.
     Portada,
+    /// Un archivo que no es Markdown (.env, .gitignore…): entero, tal cual.
+    Plano { lenguaje: &'static str },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +213,28 @@ fn interrumpe(t: &str, sig: Option<&str>) -> bool {
         || marca_lista(t).is_some_and(|(_, _, c, _)| c < t.len())
         || es_imagen(s).is_some()
         || (t.contains('|') && sig.is_some_and(es_separador_tabla))
+}
+
+/// Si el archivo no es Markdown y se lee tal cual, con qué colores.
+pub fn formato(ruta: &Path) -> Option<&'static str> {
+    let n = ruta.file_name()?.to_string_lossy().to_lowercase();
+    if n.ends_with(".md") || n.ends_with(".markdown") {
+        None
+    } else if n.ends_with(".env") || n.starts_with(".env.") {
+        Some("env")
+    } else if n.ends_with(".gitignore") || (n.starts_with('.') && n.ends_with("ignore")) {
+        Some("gitignore")
+    } else {
+        None
+    }
+}
+
+/// Los bloques del archivo: uno solo si va tal cual, los del Markdown si no.
+pub fn partir(t: &str, formato: Option<&'static str>) -> Vec<Bloque> {
+    match formato {
+        Some(lenguaje) => vec![Bloque { rango: 0..t.len(), tipo: Tipo::Plano { lenguaje } }],
+        None => bloques(t),
+    }
 }
 
 pub fn bloques(t: &str) -> Vec<Bloque> {
@@ -719,6 +744,34 @@ mod pruebas {
 
     fn tipos(t: &str) -> Vec<(String, Tipo)> {
         bloques(t).into_iter().map(|b| (t[b.rango.clone()].to_string(), b.tipo)).collect()
+    }
+
+    #[test]
+    fn que_archivos_van_tal_cual() {
+        let f = |n: &str| formato(std::path::Path::new(n));
+        for n in [".env", r"C:\p\.ENV", ".env.local", ".env.example", "produccion.env", ".env.md.bak"] {
+            assert_eq!(f(n), Some("env"), "{n}");
+        }
+        for n in [".gitignore", ".dockerignore", ".npmignore", "Node.gitignore"] {
+            assert_eq!(f(n), Some("gitignore"), "{n}");
+        }
+        for n in ["nota.md", ".env.md", "environment.txt", "env", "ignore.txt", "gitignore.markdown"] {
+            assert_eq!(f(n), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn el_texto_tal_cual_no_se_lee_como_markdown() {
+        let t = "# comentario\n\n- A=1\nB=`x`\n---\n| a |\n";
+        let v = partir(t, Some("env"));
+        assert_eq!(v, vec![Bloque { rango: 0..t.len(), tipo: Tipo::Plano { lenguaje: "env" } }]);
+        let it = interior(t, &v[0]);
+        assert_eq!(it.texto, t);
+        for p in (0..=t.len()).filter(|&p| t.is_char_boundary(p)) {
+            assert_eq!(it.original(p), p);
+        }
+        assert_eq!(partir("", Some("env")).len(), 1);
+        assert_eq!(partir(t, None), bloques(t));
     }
 
     #[test]

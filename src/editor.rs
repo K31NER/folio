@@ -26,6 +26,8 @@ pub struct Editor {
     ultimo: Option<Instant>,
     /// Sube con cada cambio del texto (para saber si hay que redistribuir y guardar).
     pub version: u64,
+    /// No es Markdown: sin listas, citas ni negritas al escribir.
+    pub plano: bool,
 }
 
 const MAX_DESHACER: usize = 400;
@@ -194,7 +196,7 @@ impl Editor {
         // Al principio de un elemento de lista vacío, quitar la marca entera.
         let ini = self.inicio_linea(self.cursor);
         let linea = self.texto[ini..self.fin_linea(self.cursor)].to_string();
-        if let Some((_, _, cont, _)) = doc::marca_lista(&linea) {
+        if let Some((_, _, cont, _)) = doc::marca_lista(&linea).filter(|_| !self.plano) {
             if !palabra && ini + cont == self.cursor && cont > 0 {
                 let sangria = &linea[..linea.len() - linea.trim_start().len()];
                 return self.reemplazar(ini..self.cursor, sangria, false);
@@ -220,6 +222,9 @@ impl Editor {
     pub fn intro(&mut self) {
         if self.seleccion().is_some() {
             self.escribir("");
+        }
+        if self.plano {
+            return self.escribir("\n");
         }
         let ini = self.inicio_linea(self.cursor);
         let linea = self.texto[ini..self.fin_linea(self.cursor)].to_string();
@@ -269,7 +274,7 @@ impl Editor {
         let ini = self.inicio_linea(r.start);
         let fin = self.fin_linea(r.end);
         let bloque = self.texto[ini..fin].to_string();
-        let es_lista = doc::marca_lista(&bloque).is_some();
+        let es_lista = !self.plano && doc::marca_lista(&bloque).is_some();
         if !menos && !es_lista && r.is_empty() {
             return self.escribir("    ");
         }
@@ -309,6 +314,9 @@ impl Editor {
 
     /// Ctrl+B / Ctrl+I: pone o quita la marca alrededor de la selección (o de la palabra).
     pub fn envolver(&mut self, marca: &str) {
+        if self.plano {
+            return;
+        }
         let r = match self.seleccion() {
             Some(r) => r,
             None => {
@@ -354,6 +362,26 @@ mod pruebas {
         let mut e = Editor::nuevo(t.replace('|', ""));
         e.cursor = t.find('|').unwrap_or(t.len());
         e
+    }
+
+    #[test]
+    fn en_texto_tal_cual_no_hay_listas() {
+        let plano = |t: &str| Editor { plano: true, ..ed(t) };
+        let mut e = plano("- uno|");
+        e.intro();
+        assert_eq!(e.texto, "- uno\n");
+        let mut e = plano("> a|");
+        e.intro();
+        assert_eq!(e.texto, "> a\n");
+        let mut e = plano("- |x");
+        e.borrar_atras(false);
+        assert_eq!(e.texto, "-x");
+        let mut e = plano("- x|");
+        e.sangrar(false);
+        assert_eq!(e.texto, "- x    ");
+        let mut e = plano("A=|");
+        e.envolver("**");
+        assert_eq!(e.texto, "A=");
     }
 
     #[test]

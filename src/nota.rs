@@ -336,6 +336,12 @@ pub struct Item {
     pub resumen: String,
 }
 
+/// El nombre que se enseña: sin la extensión, o entero en los que no son Markdown (.env.local).
+pub fn titulo(ruta: &Path) -> String {
+    let n = if crate::doc::formato(ruta).is_some() { ruta.file_name() } else { ruta.file_stem() };
+    n.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 pub fn es_md(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
@@ -429,8 +435,12 @@ impl Nota {
     /// Cambia el nombre del archivo (en la misma carpeta).
     pub fn renombrar(&mut self, nombre: &str) -> Result<(), String> {
         let n = nombre_valido(nombre).ok_or("Ese nombre no sirve para un archivo.")?;
-        let ext = self.ruta.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "md".into());
-        let nueva = self.carpeta().join(format!("{n}.{ext}"));
+        let archivo = if crate::doc::formato(&self.ruta).is_some() {
+            n.clone()
+        } else {
+            format!("{n}.{}", self.ruta.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "md".into()))
+        };
+        let nueva = self.carpeta().join(archivo);
         if nueva == self.ruta {
             return Ok(());
         }
@@ -544,5 +554,23 @@ codigo
 ").unwrap();
         assert_eq!(resumen(&p), "Notas & más");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nombre_entero_si_va_tal_cual() {
+        assert_eq!(titulo(Path::new(r"C:\p\Ideas.md")), "Ideas");
+        assert_eq!(titulo(Path::new(r"C:\p\.env.local")), ".env.local");
+        assert_eq!(titulo(Path::new(r"C:\p\.gitignore")), ".gitignore");
+        let d = std::env::temp_dir().join(format!("folio-plano-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let r = d.join(".env");
+        std::fs::write(&r, "\u{feff}A=1\r\nB=2\r\n").unwrap();
+        let (mut n, t) = Nota::abrir(&r).unwrap();
+        assert_eq!(t, "A=1\nB=2\n");
+        n.renombrar(".env.local").unwrap();
+        assert_eq!(n.ruta, d.join(".env.local"));
+        n.guardar(&t.replace('2', "3")).unwrap();
+        assert_eq!(std::fs::read(&n.ruta).unwrap(), "\u{feff}A=1\r\nB=3\r\n".as_bytes());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
